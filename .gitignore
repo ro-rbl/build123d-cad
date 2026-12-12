@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+# generated model outputs (step/stl/png); sources are rebuilt via the build tool
+cad_models/
+cad_models_test/
