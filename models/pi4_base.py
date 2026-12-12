@@ -47,6 +47,7 @@ HEADROOM = 1.5            # above tallest component (USB, 16 mm) to lid ceiling
 LID_T = 2.0               # lid top thickness
 CUT_BELOW_PCB = 1.0       # connector cutouts start this far below PCB bottom
 SD_BELOW_PCB = 3.0        # SD notch starts this far below PCB bottom
+CUT_INSIDE = 1.0          # side cutouts start this far inside the board edge (no knife-edge at inner corners)
 
 # Derived Z stack
 Z_PCB_BOT = FLOOR + STANDOFF_H        # 6.0  (also the base wall top)
@@ -73,7 +74,7 @@ def cutouts():
                        (HDMI1_X, HDMI_W, HDMI_TOP), (AUDIO_X, AUDIO_W, AUDIO_TOP)]:
         c.append(box(cx - w / 2, cx + w / 2, -OUT - 1, 0, CUT_Z0, Z_PCB_TOP + top))
     for cy, w, top in [(USB2_Y, USB_W, USB_TOP), (USB3_Y, USB_W, USB_TOP), (ETH_Y, ETH_W, ETH_TOP)]:
-        c.append(box(BOARD_L, BOARD_L + OUT + 1, cy - w / 2, cy + w / 2, CUT_Z0, Z_PCB_TOP + top))
+        c.append(box(BOARD_L - CUT_INSIDE, BOARD_L + OUT + 1, cy - w / 2, cy + w / 2, CUT_Z0, Z_PCB_TOP + top))
     # microSD: open to the top of the base so the notch needs no bridge
     c.append(box(-OUT - 1, 0, SD_Y - SD_W / 2, SD_Y + SD_W / 2,
                  Z_PCB_BOT - SD_BELOW_PCB, Z_PCB_BOT + LIP_H + 0.5))

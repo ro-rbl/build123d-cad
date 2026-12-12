@@ -82,3 +82,12 @@ tool change that would have fixed it.
 3. **Multi-part models with shared parameters (F4, F5, F7).** Duplicating the parameter block cost little this time but is the main risk of drift between parts. The same change also fixes the assembly warning and the single-colour render, and with overrides it gives cheap variants.
 
 Also worth doing, though it saved no time today: atomic rebuilds (F6), and a scale bar or axis triad on renders (F3).
+
+## v0.2 follow-up (same day, after the test)
+
+What the new perception tools did on the same Pi enclosure:
+- **`fit`** replaced the 90-line assert harness, the bracket method and the two negative-control builds. One call returns interference 0.0, min gap 0.3, and free travel of 0.3 in -z, +-x and +-y (6.8 s).
+- **Openings in the build report** list all 8 base cutouts and, for the lid, the 7 vent slots and 4 screw holes, with exact world bounds. This replaces the ±0.3 mm pixel arithmetic of F2.
+- **The thinnest-wall check found a real defect the v0.1 tools could not see.** The USB 2.0 and Ethernet side cutouts started exactly at the board edge (x = 85) and clipped the R3.3 inner corner, leaving a **0.04 mm knife-edge sliver** in both base and lid. Fixed with `CUT_INSIDE = 1.0` (cutouts start 1 mm inside the board edge). After the fix the thinnest walls are the intended features: 0.85 mm rabbet halves in the lid and 0.78 mm at the base lip corner. The fit is unchanged.
+- **F6 happened for real during this work.** A rebuild of `pi4_lid` failed (a parameter the edit missed), the server deleted its last good STEP, and the next `fit` call had nothing to load. Fixed: builds are now atomic, and the last good outputs are restored on failure. There is a test for it.
+- New friction: **a running MCP client does not pick up new tools.** This session kept the v0.1 server process, so the new tools were exercised through a stdio MCP client script, not this session's own tool list. Needs a reconnect.

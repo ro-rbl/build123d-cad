@@ -1,11 +1,16 @@
-# build123d-cad MCP server (v0.1)
+# build123d-cad MCP server (v0.2)
 
-Lets an agent build parametric CAD (build123d, units mm), get a numeric report, and see renders.
+Lets an agent build parametric CAD (build123d, units mm) and *perceive* it as exact numbers: openings, wall thickness, sections, rays and part-to-part fit. Renders are for confirming the overall look, not for measuring.
 
 ## Tools
 | Tool | What it does |
 |---|---|
 | `build(name, code \| path)` | Runs the model in an isolated process with a timeout. Code must set `result`. Returns bbox, volume, validity, holes / bosses / fillets with sizes and **axis positions**, and warnings (floating bodies, invalid shape). Writes `model.step` + `model.stl`. On failure: the error, the line number with code context, and a fix hint. |
+| | The report also lists **every opening through each bounding-box side** (holes, notches, open faces) with exact world bounds, the **thinnest wall** and where it is, anything the model `print()`s, and a `report` dict if the model sets one. A failed rebuild keeps the last good STEP/STL/report. |
+| `describe(name)` | Structured read of the part: envelope, openings per side, wall thickness (min, location, every wall < 1.2 mm), section profile at 4 heights. |
+| `section(name, axis, at)` | Exact planar cut: material regions with bounds, area, holes. |
+| `ray(name, origin, direction)` | Material stretches along a ray: thickness at a point, what a screw passes through. |
+| `fit(a, b, move_b?, directions?, limit?)` | Part b against part a: interference volume, minimum gap, free travel along each direction (the clearance in that direction). |
 | `inspect(name)` | Last good report, no rebuild. |
 | `render_views(name, size_px)` | 2x2 sheet (Iso/Front/Top/Right), same scale, B-rep edges drawn. |
 | `list_models()` / `get_source(name)` | Housekeeping. |
@@ -15,7 +20,7 @@ Models live in `$CAD_MODELS_DIR` (default `cad_models/` in the repo root, git-ig
 ## Setup and test
 ```bash
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python cadmcp/test_client.py     # 15 end-to-end checks over stdio
+.venv/bin/python cadmcp/test_client.py     # 27 end-to-end checks over stdio
 ```
 It writes its models to `cad_models_test/`, which is safe to delete.
 
@@ -25,6 +30,8 @@ claude mcp add build123d-cad -s user -- /ABS/PATH/.venv/bin/python /ABS/PATH/cad
 ```
 
 ## Known limits
-- Feature recognition covers cylinders only (holes, bosses, fillets). No countersinks, threads, pockets, wall-thickness or overhang checks yet.
+- Feature recognition: cylinders (holes, bosses, corner radii) plus openings through the outer sides. Pockets that do not break an outer side are visible through `section`, not listed automatically. No threads/countersink recognition yet.
+- Wall thickness probes one point per planar face along its inward normal; curved walls are not probed.
+- No printability (overhang/bridge) check and no requirement checks (`check(name, rules)`) yet.
 - The renderer is a pure-numpy z-buffer: fine up to tens of thousands of triangles, slower beyond.
-- No intent checks yet (e.g. "must fit M3", "printable without supports").
+- A running MCP client keeps the server process it started: restart the client (or reconnect the server) to get new tools.

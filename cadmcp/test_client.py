@@ -1,5 +1,6 @@
 """End-to-end test: launch server.py over stdio with a real MCP client and assert on replies."""
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -47,6 +48,20 @@ with BuildPart() as p:
 result = p.part
 """
 LOOP = "while True: pass"
+NOTCHBOX = """
+b = Box(40, 20, 10, align=(Align.MIN, Align.MIN, Align.MIN))
+b -= Pos(38, 5, 6) * Box(4, 6, 4, align=(Align.MIN, Align.MIN, Align.MIN))   # notch in +x wall, open to top
+b -= Pos(10, 10, 0) * Cylinder(2, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))  # through hole
+print("hello from model")
+report = {"notch_w": 6}
+result = b
+"""
+CUP = """
+result = Box(30, 30, 10, align=(Align.MIN, Align.MIN, Align.MIN)) - Pos(1.5, 1.5, 1) * Box(27, 27, 10, align=(Align.MIN, Align.MIN, Align.MIN))
+"""
+LIDBLOCK = """
+result = Pos(2, 2, 1.5) * Box(26, 26, 3, align=(Align.MIN, Align.MIN, Align.MIN))  # 0.5 mm from cup walls, 0.5 above floor
+"""
 
 failures = []
 
@@ -67,7 +82,8 @@ async def main():
                                    env={"CAD_MODELS_DIR": str(HERE.parent / "cad_models_test")})
     async with Client(params) as c:
         tools = sorted(t.name for t in (await c.list_tools()).tools)
-        check(tools == ["build", "get_source", "inspect", "list_models", "render_views"], f"tools {tools}")
+        check(tools == ["build", "describe", "fit", "get_source", "inspect", "list_models", "ray",
+                       "render_views", "section"], f"tools {tools}")
 
         r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE}))
         print(r)
@@ -102,6 +118,38 @@ async def main():
         res = await c.call_tool("render_views", {"name": "bracket", "size_px": 400})
         kinds = [x.type for x in res.content]
         check("image" in kinds, f"render returns image content {kinds}", txt(res))
+
+        r = txt(await c.call_tool("build", {"name": "notchbox", "code": NOTCHBOX}))
+        print(r)
+        check("+x: 1" in r and "y 5.0..11.0  z 6.0..10.0" in r and "notch" in r,
+              "report lists +x notch with exact bounds", r)
+        check("+z: 2" in r and "x 8.0..12.0  y 8.0..12.0" in r, "report lists through hole on +z", r)
+        check("hello from model" in r and '"notch_w": 6' in r, "print output and report dict returned", r)
+
+        r = txt(await c.call_tool("describe", {"name": "never_built"}))
+        check("No built model" in r, "describe before build says so", r)
+        await c.call_tool("build", {"name": "cup", "code": CUP})
+        await c.call_tool("build", {"name": "lidblock", "code": LIDBLOCK})
+        r = txt(await c.call_tool("describe", {"name": "cup"}))
+        check('"min": 1.0' in r and "open side" in r, "describe: floor 1.0 is thinnest, top is open", r)
+
+        r = txt(await c.call_tool("section", {"name": "plate", "axis": "z", "at": 2.5}))
+        check('"hole_count": 4' in r, "section through plate shows 4 holes", r)
+
+        r = txt(await c.call_tool("ray", {"name": "cup", "origin": [15, 15, 20], "direction": [0, 0, -1]}))
+        check(json.loads(r).get("material") == [[19.0, 20.0, 1.0]], "ray down the cup hits the 1 mm floor at 19..20", r)
+
+        r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock"}))
+        print(r)
+        check('"interference_mm3": 0.0' in r and '"min_gap": 0.5' in r, "fit: no interference, gap 0.5", r)
+        check(r.count('": 0.5') >= 5, "fit: 0.5 mm travel in -z and +-x, +-y", r)
+        r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock", "move_b": [0.6, 0, 0]}))
+        check('"interference_mm3": 0.0' not in r, "fit: moved 0.6 into wall reports interference", r)
+        r = txt(await c.call_tool("build", {"name": "cup", "code": TYPO}))
+        check("last good build is kept" in r, "failed rebuild says last good build is kept", r)
+        r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock"}))
+        check('"min_gap": 0.5' in r, "kept build still usable after failed rebuild", r)
+        await c.call_tool("build", {"name": "cup", "code": CUP})
 
         r = txt(await c.call_tool("inspect", {"name": "plate"}))
         check("4x hole" in r, "inspect returns cached report", r)
