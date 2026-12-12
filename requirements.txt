@@ -1,0 +1,4 @@
+build123d==0.14.0
+mcp==2.3.0
+pillow
+numpy
