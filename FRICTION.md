@@ -15,7 +15,8 @@ tool change that would have fixed it.
 | pi4_lid  | 1 | 0 | valid single solid on first call |
 | pi4_fit  | 2 | 0 | #1 passed; #2 after hardening (boolean errors are now failures, board params read from base) also passed |
 | pi4_fit_negative | 2 | 2 | both deliberate: CLR=0.25 (the hit side must fire) and CLR=0.35 (the free side must fire). Both failed as intended |
-| **total** | **6** | **2** | 0 unplanned failures. Also 3 `render_views`, 1 `list_models`, 1 `inspect`, 1 `get_source` |
+| v0.2 rebuilds (via new tools) | base 3, lid 3 | 1 | after the sliver fix and lid SD fix; the failed one was the lid missing `CUT_INSIDE` (an edit error, which then triggered F6) |
+| **total** | **12** | **3** | 0 unplanned failures. Also 3 `render_views`, 1 `list_models`, 1 `inspect`, 1 `get_source` |
 
 ## Entries
 
@@ -88,6 +89,9 @@ Also worth doing, though it saved no time today: atomic rebuilds (F6), and a sca
 What the new perception tools did on the same Pi enclosure:
 - **`fit`** replaced the 90-line assert harness, the bracket method and the two negative-control builds. One call returns interference 0.0, min gap 0.3, and free travel of 0.3 in -z, +-x and +-y (6.8 s).
 - **Openings in the build report** list all 8 base cutouts and, for the lid, the 7 vent slots and 4 screw holes, with exact world bounds. This replaces the ±0.3 mm pixel arithmetic of F2.
-- **The thinnest-wall check found a real defect the v0.1 tools could not see.** The USB 2.0 and Ethernet side cutouts started exactly at the board edge (x = 85) and clipped the R3.3 inner corner, leaving a **0.04 mm knife-edge sliver** in both base and lid. Fixed with `CUT_INSIDE = 1.0` (cutouts start 1 mm inside the board edge). After the fix the thinnest walls are the intended features: 0.85 mm rabbet halves in the lid and 0.78 mm at the base lip corner. The fit is unchanged.
+- **The thinnest-wall check found a real defect the v0.1 tools could not see.** The USB 2.0 and Ethernet side cutouts started exactly at the board edge (x = 85) and clipped the R3.3 inner corner, leaving a **0.04 mm knife-edge sliver** in both base and lid. Fixed with `CUT_INSIDE = 1.0` (cutouts start 1 mm inside the board edge). After the fix the thinnest walls in the lid are the intended 0.85 mm rabbet halves. The base's 0.78 mm is a probe artifact, not a thin wall: the probe runs along y, obliquely through the curved lip corner, and the radial thickness there is 0.85. The fit is unchanged.
 - **F6 happened for real during this work.** A rebuild of `pi4_lid` failed (a parameter the edit missed), the server deleted its last good STEP, and the next `fit` call had nothing to load. Fixed: builds are now atomic, and the last good outputs are restored on failure. There is a test for it.
 - New friction: **a running MCP client does not pick up new tools.** This session kept the v0.1 server process, so the new tools were exercised through a stdio MCP client script, not this session's own tool list. Needs a reconnect.
+- **The new report also showed a pointless 16 × 0.2 mm notch** on the lid's −x bottom edge (z 8.3–8.5), where the base-only microSD cutout clipped the lid wall. The SD cutout is now base-only. After that, the lid lists only the 3 USB/Ethernet notches, 4 front notches, 7 vents and 4 screw holes.
+- **Review caught two flaws in the first v0.2 code, both fixed with tests.** (1) `travel` bisected after a single check at `limit`, so a part could pass straight through a thin wall and be reported free. It now uses conservative advancement: each step is the current min gap, and a test checks a 1 mm wall at 3 mm. (2) After two failed rebuilds in a row, `model.prev.py` had lost the good source. Now `model.py` always matches the kept outputs and the failing source goes to `model.failed.py`. Tests: 15 → 29.
+- `models/pi4_fit.py` (the v0.1 assert harness) is superseded by `fit(pi4_base, pi4_lid)` and was not rerun on the final geometry.

@@ -25,13 +25,11 @@ SOC_X = 3.5 + 25.75       # 29.25 SoC (CPU) centre
 SOC_Y = 32.5
 # ASSUMED (not printed on the drawing):
 PCB_T = 1.5               # PCB thickness
-SD_Y = 28.0               # microSD socket centre on the left edge, underside
 USBC_W, USBC_TOP = 11.0, 5.5
 HDMI_W, HDMI_TOP = 11.0, 6.0
 AUDIO_W, AUDIO_TOP = 9.0, 8.0
 USB_W, USB_TOP = 15.0, Z_USB + 0.5
 ETH_W, ETH_TOP = 17.0, Z_ETH + 0.5
-SD_W = 16.0
 # Enclosure (must match pi4_base)
 WALL = 2.0
 CLR = 0.3
@@ -79,8 +77,7 @@ def cutouts():
         c.append(box(cx - w / 2, cx + w / 2, -OUT - 1, 0, CUT_Z0, Z_PCB_TOP + top))
     for cy, w, top in [(USB2_Y, USB_W, USB_TOP), (USB3_Y, USB_W, USB_TOP), (ETH_Y, ETH_W, ETH_TOP)]:
         c.append(box(BOARD_L - CUT_INSIDE, BOARD_L + OUT + 1, cy - w / 2, cy + w / 2, CUT_Z0, Z_PCB_TOP + top))
-    c.append(box(-OUT - 1, 0, SD_Y - SD_W / 2, SD_Y + SD_W / 2,
-                 Z_PCB_BOT - SD_BELOW_PCB, Z_PCB_BOT + LIP_H + 0.5))
+    # microSD notch is base-only: it sits below the lid, so it is not cut here
     return c
 
 
