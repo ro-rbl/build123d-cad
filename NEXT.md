@@ -3,13 +3,16 @@
 State 2026-12-12: `build123d-cad` MCP server v0.1 registered at user scope (`claude mcp get build123d-cad` → Connected). 15/15 end-to-end checks pass. Repo: private GitHub `ro-rbl/build123d-cad`.
 
 ## Outstanding
-- [ ] **Confirm the tools load in a fresh Claude Code session.** Registration was checked with `claude mcp get`; no new session has called the tools yet.
-      Resume: open a new session anywhere, ask it to `list_models`.
-- [ ] **Build a real part with it** and note where the agent still struggles. That decides what v0.2 adds.
-- [ ] v0.2 candidates (pick based on the real-part test):
-      - countersinks / cones, pockets, threads in feature recognition
-      - wall-thickness and overhang (printability) checks
-      - intent checks: `check(name, rules)`, e.g. "fits M3", "max size 100 mm"
+- [x] Tools load in a fresh session (2026-12-12: all 5 tools used in the real-part session).
+- [x] Real-part test done: Pi 4 enclosure, sources in `models/`, findings in `FRICTION.md`.
+- [ ] **v0.2, ranked by the real-part test (see FRICTION.md):**
+      1. interference / clearance check + model-published `report` dict
+      2. pocket / through-cut recognition in the report + section tool
+      3. multi-part models with shared params, overrides, per-part export
+      also: atomic rebuild (don't delete last good STEP/STL), scale bar on renders
+- [ ] **Pi 4 enclosure: unverified assumptions, not on drawing RP-008343-DS-1.**
+      These are: PCB thickness 1.5 mm (it sets the lid-to-base vertical gap), microSD centre y = 28 mm, the cutout window sizes, and the connector overhang.
+      Resume: measure a real board, or test-print `cad_models/pi4_base/model.stl` (regenerate with `build(name="pi4_base", path="models/pi4_base.py")`).
 
 ## Run tests
 ```bash
