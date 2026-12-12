@@ -5,6 +5,8 @@
 
 Prints exactly one JSON object on the last stdout line.
 """
+import contextlib
+import io
 import json
 import math
 import re
@@ -13,6 +15,9 @@ import traceback
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import perceive  # noqa: E402
 
 # ---------------------------------------------------------------- error hints
 HINTS = [
@@ -157,10 +162,12 @@ def inspect_shape(shape):
 def cmd_build(model_dir: Path):
     src = (model_dir / "model.py").read_text()
     ns = {"__name__": "__model__"}
+    out = io.StringIO()
     try:
         exec("from build123d import *", ns)  # noqa: S102 - running the agent's model code is this worker's job; isolated process
         code = compile(src, "model.py", "exec")
-        exec(code, ns)  # noqa: S102 - see above
+        with contextlib.redirect_stdout(out):
+            exec(code, ns)  # noqa: S102 - see above
         shape = find_result(ns)
     except Exception as e:  # noqa: BLE001 - any model error becomes a structured report for the agent
         tb = traceback.extract_tb(e.__traceback__)
@@ -173,11 +180,21 @@ def cmd_build(model_dir: Path):
             lo, hi = max(1, line - 2), min(len(src_lines), line + 2)
             ctx = "\n".join(f"{'>>' if i == line else '  '} {i:3d} | {src_lines[i-1]}" for i in range(lo, hi + 1))
         return {"ok": False, "error": msg, "line": line, "context": ctx,
+                "model_output": out.getvalue().splitlines()[-30:],
                 "hints": hints_for(msg + traceback.format_exc()),
                 "traceback_tail": traceback.format_exc().strip().splitlines()[-6:]}
 
     from build123d import export_step, export_stl
     report = inspect_shape(shape)
+    report["model_output"] = out.getvalue().splitlines()[-30:]
+    if isinstance(ns.get("report"), dict):
+        report["model_report"] = json.loads(json.dumps(ns["report"], default=str))
+    try:
+        report["openings_by_side"] = perceive.openings(shape)
+        wt = perceive.wall_thickness(shape)
+        report["wall_min"] = {"t": wt["min"], "at": wt.get("min_at")}
+    except Exception as e:  # noqa: BLE001 - perception is extra; never fail a good build on it
+        report["warnings"].append(f"perception failed: {type(e).__name__}: {e}")
     export_step(shape, str(model_dir / "model.step"))
     export_stl(shape, str(model_dir / "model.stl"))
     (model_dir / "inspect.json").write_text(json.dumps(report, indent=1))
@@ -293,10 +310,41 @@ def cmd_render(model_dir: Path, px: int):
     return {"ok": True, "png": str(out), "triangles": len(T)}
 
 
+def _load(model_dir: Path):
+    from build123d import import_step
+    f = model_dir / "model.step"
+    if not f.exists():
+        raise FileNotFoundError(f"no built model at {model_dir.name}: call build first")
+    return import_step(str(f))
+
+
+def cmd_perceive(mode, args):
+    """describe/section/ray/fit; args is a JSON object."""
+    a = json.loads(args)
+    if mode == "describe":
+        return {"ok": True, **perceive.describe(_load(Path(a["dir"])))}
+    if mode == "section":
+        return {"ok": True, **perceive.section(_load(Path(a["dir"])), a["axis"], float(a["at"]))}
+    if mode == "ray":
+        return {"ok": True, **perceive.ray(_load(Path(a["dir"])), a["origin"], a["direction"])}
+    if mode == "fit":
+        from build123d import Pos
+        sa, sb = _load(Path(a["a"])), _load(Path(a["b"]))
+        if a.get("move_b"):
+            sb = Pos(*a["move_b"]) * sb
+        return {"ok": True, **perceive.fit(sa, sb, tuple(a["directions"]), float(a["limit"]))}
+    raise ValueError(f"unknown mode {mode}")
+
+
 if __name__ == "__main__":
     mode, d = sys.argv[1], Path(sys.argv[2])
     try:
-        res = cmd_build(d) if mode == "build" else cmd_render(d, int(sys.argv[3]))
+        if mode == "build":
+            res = cmd_build(d)
+        elif mode == "render":
+            res = cmd_render(d, int(sys.argv[3]))
+        else:
+            res = cmd_perceive(mode, sys.argv[2])
     except Exception as e:  # noqa: BLE001 - worker must always print a JSON result
         res = {"ok": False, "error": f"worker crashed: {type(e).__name__}: {e}",
                "traceback_tail": traceback.format_exc().strip().splitlines()[-6:]}

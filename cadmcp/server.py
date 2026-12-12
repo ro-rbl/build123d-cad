@@ -6,6 +6,7 @@ Env: CAD_MODELS_DIR  where models are kept (default: ./cad_models next to this f
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,8 +24,11 @@ mcp = MCPServer(
     instructions=(
         "Parametric CAD with build123d (Python, units = mm). Workflow: write the model with "
         "`build` (the code must leave the final shape in a variable named `result`), read the "
-        "numeric report, call `render_views` to look at it, fix, repeat. Check every numeric "
-        "requirement (sizes, hole diameters, positions) against the report, not the picture. "
+        "numeric report (it lists holes, bosses and every opening through each side with exact "
+        "bounds), check details with `describe`, `section`, `ray`, and parts against each other "
+        "with `fit`; use `render_views` to confirm the overall look. Check every numeric "
+        "requirement against these numbers, not the picture. A model can publish its own "
+        "measurements by setting a dict named `report`; print() output is returned too. "
         "Outputs STEP and STL per model."
     ),
 )
@@ -69,6 +73,8 @@ def _fmt_report(name: str, r: dict) -> str:
             out.append(f"At model.py line {r['line']}:\n{r.get('context', '')}")
         for h in r.get("hints", []):
             out.append(f"Hint: {h}")
+        if r.get("model_output"):
+            out.append("model output (print) before the error:\n  " + "\n  ".join(r["model_output"]))
         if r.get("traceback_tail"):
             out.append("Traceback tail:\n" + "\n".join(r["traceback_tail"]))
         if r.get("stderr_tail"):
@@ -86,11 +92,94 @@ def _fmt_report(name: str, r: dict) -> str:
             size = f"D{f['diameter']} len {f['length']}" if "diameter" in f else f"R{f['radius']}"
             more = " ..." if f["count"] > len(f["at"]) else ""
             out.append(f"  {f['count']}x {f['type']:<15} {size:<18} axis {f['axis']}  at {f['at']}{more}")
+    out.extend(_fmt_openings(r.get("openings_by_side")))
+    if r.get("wall_min", {}).get("t") is not None:
+        out.append(f"thinnest wall (probe from planar faces): {r['wall_min']['t']} mm at {r['wall_min']['at']}")
+    if r.get("model_report"):
+        out.append("model report: " + json.dumps(r["model_report"]))
+    if r.get("model_output"):
+        out.append("model output (print):\n  " + "\n  ".join(r["model_output"]))
     for w in r.get("warnings", []):
         out.append(f"WARNING: {w}")
     if r.get("files"):
         out.append(f"files: {r['files']['step']} , {r['files']['stl']}")
     return "\n".join(out)
+
+
+def _fmt_openings(ob) -> list:
+    if not ob:
+        return []
+    out = ["openings through each bounding-box side (exact, world mm):"]
+    for side, v in ob.items():
+        rc = f"  (rounded corners R{v['rounded_corners_r']})" if v.get("rounded_corners_r") else ""
+        out.append(f"  {side}: {v['count']} at {v['probe_plane']}{rc}")
+        for o in v["openings"]:
+            b = "  ".join(f"{k} {lo}..{hi}" for k, (lo, hi) in o["bounds"].items())
+            out.append(f"     {o['kind']:<20} {b}   size {o['size'][0]} x {o['size'][1]}")
+    return out
+
+
+def _perceive(mode: str, args: dict, timeout: int = 120) -> str:
+    r = _run_worker([mode, json.dumps(args)], timeout)
+    if not r.get("ok"):
+        return f"{mode} failed: {r.get('error')}\n" + "\n".join(r.get("traceback_tail", []))
+    r.pop("ok")
+    return json.dumps(r, indent=1)
+
+
+def _built(name: str) -> str | None:
+    if err := _name_error(name):
+        return err
+    if not (_model_dir(name) / "model.step").exists():
+        return f"No built model '{name}'. Call build first."
+    return None
+
+
+@mcp.tool()
+def describe(name: str) -> str:
+    """Read the model as structured numbers instead of pictures: envelope, every opening through
+    each side (holes, notches, open faces, with exact world bounds), wall thickness (min, where,
+    and every wall under 1.2 mm), and the section profile at 4 heights."""
+    if err := _built(name):
+        return err
+    return _perceive("describe", {"dir": str(_model_dir(name))})
+
+
+@mcp.tool()
+def section(name: str, axis: str, at: float) -> str:
+    """Exact planar cut normal to world axis ('x'|'y'|'z') at coordinate `at`: each material
+    region with its bounds, area and holes. Use it to check a wall, a pocket or a cross-profile."""
+    if err := _built(name):
+        return err
+    if axis.lower() not in ("x", "y", "z"):
+        return "axis must be 'x', 'y' or 'z'"
+    return _perceive("section", {"dir": str(_model_dir(name)), "axis": axis.lower(), "at": at})
+
+
+@mcp.tool()
+def ray(name: str, origin: list[float], direction: list[float]) -> str:
+    """Cast a ray: returns every stretch of material along it as [enter, exit, length] distances
+    from origin. Use it for 'how thick is this here', 'what does a 25 mm screw pass through'."""
+    if err := _built(name):
+        return err
+    return _perceive("ray", {"dir": str(_model_dir(name)), "origin": origin, "direction": direction})
+
+
+@mcp.tool()
+def fit(a: str, b: str, move_b: list[float] | None = None,
+        directions: list[str] | None = None, limit: float = 10.0) -> str:
+    """Fit check of part b against part a, both in their built (world) positions, b optionally
+    moved by move_b. Returns interference volume, minimum gap, and how far b can travel along
+    each direction ('+x','-x','+y','-y','+z','-z'; default -z, +-x, +-y) before touching a."""
+    for n in (a, b):
+        if err := _built(n):
+            return err
+    dirs = directions or ["-z", "+x", "-x", "+y", "-y"]
+    bad = [d for d in dirs if d not in ("+x", "-x", "+y", "-y", "+z", "-z")]
+    if bad:
+        return f"unknown directions {bad}; use +x -x +y -y +z -z"
+    return _perceive("fit", {"a": str(_model_dir(a)), "b": str(_model_dir(b)), "move_b": move_b,
+                             "directions": dirs, "limit": limit}, timeout=300)
 
 
 @mcp.tool()
@@ -111,9 +200,25 @@ def build(name: str, code: str | None = None, path: str | None = None, timeout_s
     if cur.exists():
         cur.replace(d / "model.prev.py")
     cur.write_text(src)
-    for stale in ("model.step", "model.stl", "inspect.json", "views.png"):
-        (d / stale).unlink(missing_ok=True)
-    return _fmt_report(name, _run_worker(["build", str(d)], timeout_s))
+    # keep the last good outputs aside; restore them if this build fails (atomic rebuild)
+    keep = d / ".last_good"
+    shutil.rmtree(keep, ignore_errors=True)
+    keep.mkdir()
+    outputs = ("model.step", "model.stl", "inspect.json", "views.png")
+    for f in outputs:
+        if (d / f).exists():
+            (d / f).replace(keep / f)
+    r = _run_worker(["build", str(d)], timeout_s)
+    text = _fmt_report(name, r)
+    if not r.get("ok"):
+        restored = [f for f in outputs if (keep / f).exists()]
+        for f in restored:
+            (keep / f).replace(d / f)
+        if restored:
+            text += ("\nThe last good build is kept (STEP/STL/report unchanged); the failing source "
+                     "is model.py and the source of the kept build is model.prev.py.")
+    shutil.rmtree(keep, ignore_errors=True)
+    return text
 
 
 @mcp.tool()
