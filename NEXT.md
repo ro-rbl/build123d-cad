@@ -8,7 +8,7 @@ State 2026-12-12: `build123d-cad` MCP server v0.1 registered at user scope (`cla
 - [x] v0.2 perception (branch `v0.2-perception`): `describe`, `section`, `ray`, `fit`; openings + thinnest wall in every build report; `report` dict + print output; atomic rebuild. 29/29 tests.
 - [ ] **Start a new Claude Code session** so it sees the new tools (a running session keeps the old server process). The registered server runs `cadmcp/server.py` from whichever branch is checked out, so the tools exist only while `v0.2-perception` (or main after the merge) is checked out.
       Resume: new session → `describe` on `pi4_base`.
-- [ ] **Merge `v0.2-perception` into main** after review.
+- [x] Merged `v0.2-perception` into main (fast-forward, 29/29 on main).
 - [ ] Next on the roadmap, in order: requirement checks `check(name, rules)`; multi-part models with shared params + overrides; printability (overhang/bridge) check; parts library (`bd_warehouse` threads/fasteners, board footprints); benchmark set of 20-30 parts with machine-checkable requirements.
 - [ ] Viewer artifact (https://claude.ai/artifact/JtkYWryXm5v48wzgNvYdBe) still shows the pre-fix meshes (knife-edge sliver at the USB 2.0 corner, 0.2 mm SD notch on the lid). Resume: regenerate `viewer/*.json` from the new STLs and republish.
 - [ ] **Pi 4 enclosure: unverified assumptions, not on drawing RP-008343-DS-1.**
