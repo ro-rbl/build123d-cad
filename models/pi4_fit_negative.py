@@ -3,14 +3,11 @@
 import copy
 
 SRC_DIR = "/Users/ro/build123d-cad/cad_models"
-CLR = 0.25                 # stated clearance under test
+CLR = 0.35                 # stated clearance under test
 EPS = 0.01                # bracket half-width: CLR-EPS must be free, CLR+EPS must collide
 VOL_TOL = 1e-4            # mm3: anything below counts as "no overlap" (touching faces)
-# Board proxy (drawing values; connector widths/overhang are pixel-estimated from the drawing)
-BOARD_L, BOARD_W, BOARD_R, PCB_T = 85.0, 56.0, 3.0, 1.5
-Z_PCB_BOT = 6.0
-Z_PCB_TOP = Z_PCB_BOT + PCB_T
 SWEEP = 40.0              # vertical sweep length for insertion checks
+# Connector bodies (drawing centres and Z heights; widths/overhang pixel-estimated)
 # (name, x0, x1, y0, y1, height above PCB top)
 CONNECTORS = [
     ("usbc",  11.2 - 4.5, 11.2 + 4.5, -0.5, 7.0, 3.2),
@@ -23,27 +20,36 @@ CONNECTORS = [
 ]
 
 
+errors = []
+
+
 def load(name):
     g = {}
     exec("from build123d import *", g)
     exec(open(f"{SRC_DIR}/{name}/model.py").read(), g)
-    return g["result"]
+    return g
 
 
-def ov(a, b):
+def ov(a, b, what=""):
+    """Intersection volume. A boolean failure is an ERROR, never 'no overlap'."""
     try:
         return (a & b).volume
-    except Exception:
-        return 0.0
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"boolean failed ({what}): {type(e).__name__}: {e}")
+        return float("nan")
 
 
 def box(x0, x1, y0, y1, z0, z1):
     return Pos((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2) * Box(x1 - x0, y1 - y0, z1 - z0)
 
 
-base = load("pi4_base")
-lid = load("pi4_lid")
-errors = []
+gb = load("pi4_base")
+base = gb["result"]
+lid = load("pi4_lid")["result"]
+# board geometry taken from the base model, so the check follows its parameters
+BOARD_L, BOARD_W, BOARD_R, PCB_T = gb["BOARD_L"], gb["BOARD_W"], gb["BOARD_R"], gb["PCB_T"]
+Z_PCB_BOT, Z_PCB_TOP = gb["Z_PCB_BOT"], gb["Z_PCB_TOP"]
+HOLES, BOARD_HOLE_D = gb["HOLES"], gb["BOARD_HOLE_D"]
 
 # 1. seated: no interference
 v = ov(base, lid)
@@ -61,9 +67,8 @@ for d in [(0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]:
 
 # 3. board: PCB with holes + connector bodies
 pcb = Pos(BOARD_L / 2, BOARD_W / 2, Z_PCB_BOT) * extrude(RectangleRounded(BOARD_L, BOARD_W, BOARD_R), PCB_T)
-for x in (3.5, 61.5):
-    for y in (3.5, 52.5):
-        pcb -= Pos(x, y, Z_PCB_BOT) * Cylinder(1.35, PCB_T, align=(Align.CENTER, Align.CENTER, Align.MIN))
+for x, y in HOLES:
+    pcb -= Pos(x, y, Z_PCB_BOT) * Cylinder(BOARD_HOLE_D / 2, PCB_T, align=(Align.CENTER, Align.CENTER, Align.MIN))
 for nm, x0, x1, y0, y1, h in [("pcb", 0, 0, 0, 0, 0)] + CONNECTORS:
     part = pcb if nm == "pcb" else box(x0, x1, y0, y1, Z_PCB_TOP, Z_PCB_TOP + h)
     for other, oname in [(base, "base"), (lid, "lid")]:

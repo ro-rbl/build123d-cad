@@ -13,9 +13,9 @@ tool change that would have fixed it.
 |----------|-------------|--------|-------|
 | pi4_base | 1 | 0 | valid single solid on first call |
 | pi4_lid  | 1 | 0 | valid single solid on first call |
-| pi4_fit  | 1 | 0 | all fit asserts passed |
-| pi4_fit_negative | 1 | 1 | deliberate: same check at CLR=0.25 must fail, and did |
-| **total** | **4** | **1** | 0 unplanned failures; 3 `render_views`, 1 `list_models` |
+| pi4_fit  | 2 | 0 | #1 passed; #2 after hardening (boolean errors are now failures, board params read from base) also passed |
+| pi4_fit_negative | 2 | 2 | both deliberate: CLR=0.25 (the hit side must fire) and CLR=0.35 (the free side must fire). Both failed as intended |
+| **total** | **6** | **2** | 0 unplanned failures. Also 3 `render_views`, 1 `list_models`, 1 `inspect`, 1 `get_source` |
 
 ## Entries
 
@@ -66,9 +66,18 @@ tool change that would have fixed it.
 - The traceback with model.py line context made the assert-based fit check readable.
 - `exec` of arbitrary Python in the worker is what made the workarounds possible at all.
 
+### F8. "No supports needed" rests on reasoning, not a check
+- **Trying to:** meet "no part needing supports where avoidable".
+- **What happened:** no tool reports overhangs or bridges for a given print direction. The claim (base printed floor-down, lid printed top-down, every cutout an open notch, no bridges) is reasoned from how the parts are built, not measured.
+- **Fix:** `printability(name, up=(0,0,1))`, listing downward-facing faces steeper than 45° and bridge spans, with areas and positions. It is not in the top 3 below because I could reason it out for boxy parts, but it was an old NEXT.md candidate and it would matter for anything curved.
+
+### F9. Small: `get_source` returns JSON-escaped text; `inspect` forgets failures
+- `get_source` returns the source as one JSON string full of `\n` escapes, so it is hard to read and diff by eye. (I checked it against `models/pi4_base.py` and it matches.)
+- `inspect` on a model whose builds all failed says "No successful build ... Call build first." It does not return the last error, so the error lives only in the `build` reply.
+
 ## Top 3 for v0.2, ranked by time it would have saved here
 
-1. **Interference / clearance check plus model-published metrics (F1).** The fit check was the biggest single piece of work: a 90-line harness, a bracket method (move ±(CLR∓0.01) and expect free/hit), and an extra negative-control build just to see that the asserts can fail. A `check_fit(a, b, directions, clearance)` tool, or a `report` dict surfaced from model code, would make that one call with numbers in the reply.
+1. **Interference / clearance check plus model-published metrics (F1).** The fit check was the biggest single piece of work: a 90-line harness, a bracket method (move ±(CLR∓0.01) and expect free/hit), and an extra negative-control build just to see that the asserts can fail. The first harness also had a silent hole: `except: return 0.0` would have counted any boolean failure as "no overlap". It was caught on review and fixed in fit build #2. A `check_fit(a, b, directions, clearance)` tool, or a `report` dict surfaced from model code, would make that one call with numbers in the reply.
 2. **Pocket / through-cut recognition in the report (F2) plus a section tool.** 8 wall cutouts and 7 vent slots, the parts of an enclosure most likely to be wrong, could only be checked by pixel arithmetic at about ±0.3 mm. That violates rule 1 in spirit. Listing openings with world-space bboxes would turn this into reading a table.
 3. **Multi-part models with shared parameters (F4, F5, F7).** Duplicating the parameter block cost little this time but is the main risk of drift between parts. The same change also fixes the assembly warning and the single-colour render, and with overrides it gives cheap variants.
 
