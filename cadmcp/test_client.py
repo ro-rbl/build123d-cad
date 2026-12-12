@@ -59,6 +59,12 @@ result = b
 CUP = """
 result = Box(30, 30, 10, align=(Align.MIN, Align.MIN, Align.MIN)) - Pos(1.5, 1.5, 1) * Box(27, 27, 10, align=(Align.MIN, Align.MIN, Align.MIN))
 """
+PLATE1 = """
+result = Box(1, 20, 20, align=(Align.MIN, Align.CENTER, Align.CENTER))  # 1 mm wall at x 0..1
+"""
+CUBE2 = """
+result = Pos(-5, 0, 0) * Box(2, 2, 2, align=(Align.MIN, Align.CENTER, Align.CENTER))  # x -5..-3, 3 mm from wall
+"""
 LIDBLOCK = """
 result = Pos(2, 2, 1.5) * Box(26, 26, 3, align=(Align.MIN, Align.MIN, Align.MIN))  # 0.5 mm from cup walls, 0.5 above floor
 """
@@ -142,14 +148,26 @@ async def main():
         r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock"}))
         print(r)
         check('"interference_mm3": 0.0' in r and '"min_gap": 0.5' in r, "fit: no interference, gap 0.5", r)
-        check(r.count('": 0.5') >= 5, "fit: 0.5 mm travel in -z and +-x, +-y", r)
+        fj = json.loads(r)
+        check(fj["min_gap"] == 0.5 and fj["travel"] == {k: 0.5 for k in ["-z", "+x", "-x", "+y", "-y"]},
+              "fit: exactly 0.5 mm travel in -z and +-x, +-y", r)
         r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock", "move_b": [0.6, 0, 0]}))
         check('"interference_mm3": 0.0' not in r, "fit: moved 0.6 into wall reports interference", r)
         r = txt(await c.call_tool("build", {"name": "cup", "code": TYPO}))
         check("last good build is kept" in r, "failed rebuild says last good build is kept", r)
+        await c.call_tool("build", {"name": "cup", "code": TYPO})
+        r = txt(await c.call_tool("get_source", {"name": "cup"}))
+        check(r.strip() == CUP.strip(), "after two failed rebuilds model.py is still the good source", r)
         r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock"}))
         check('"min_gap": 0.5' in r, "kept build still usable after failed rebuild", r)
         await c.call_tool("build", {"name": "cup", "code": CUP})
+
+        await c.call_tool("build", {"name": "wall1", "code": PLATE1})
+        await c.call_tool("build", {"name": "cube2", "code": CUBE2})
+        r = txt(await c.call_tool("fit", {"a": "wall1", "b": "cube2", "directions": ["+x", "-x"]}))
+        fj = json.loads(r)
+        check(fj["travel"]["+x"] == 3.0 and fj["travel"]["-x"] == "> 10.0",
+              "fit: travel stops at a thin wall (no tunnelling), free the other way", r)
 
         r = txt(await c.call_tool("inspect", {"name": "plate"}))
         check("4x hole" in r, "inspect returns cached report", r)

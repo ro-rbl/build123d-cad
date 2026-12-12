@@ -20,7 +20,7 @@ Models live in `$CAD_MODELS_DIR` (default `cad_models/` in the repo root, git-ig
 ## Setup and test
 ```bash
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python cadmcp/test_client.py     # 27 end-to-end checks over stdio
+.venv/bin/python cadmcp/test_client.py     # 29 end-to-end checks over stdio
 ```
 It writes its models to `cad_models_test/`, which is safe to delete.
 

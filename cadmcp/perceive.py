@@ -219,25 +219,35 @@ def overlap(a, b):
         raise RuntimeError(f"boolean intersection failed: {e}") from e
 
 
-def _collides(a, b):
-    return a.distance_to(b) < 1e-6 and overlap(a, b) > 1e-4
+def travel(a, b, direction, limit=10.0, tol=0.0005, min_step=0.01, max_iter=2000):
+    """How far b can move along `direction` before it overlaps a.
 
-
-def travel(a, b, direction, limit=10.0, tol=0.005):
-    """How far b can move along `direction` before it overlaps a (bisection on volume)."""
+    Conservative advancement: each step is the current minimum distance between the parts
+    (never less than min_step), so b cannot jump through a wall of any thickness >= min_step.
+    The first overlapping step is refined by bisection to `tol`. None = free beyond `limit`."""
     d = Vector(*direction).normalized()
+    at = lambda t: Pos(*_vt(d * t)) * b  # noqa: E731
     if overlap(a, b) > 1e-4:
         return 0.0
-    if not _collides(a, Pos(*_vt(d * limit)) * b):
-        return None  # free beyond limit (or b passes a)
-    lo, hi = 0.0, limit
-    while hi - lo > tol:
-        mid = (lo + hi) / 2
-        if _collides(a, Pos(*_vt(d * mid)) * b):
-            hi = mid
-        else:
-            lo = mid
-    return round((lo + hi) / 2, 3)
+    t = 0.0
+    for _ in range(max_iter):
+        step = max(gap(a, at(t)), min_step)
+        nt = t + step
+        if nt > limit:
+            nt = limit
+        if overlap(a, at(nt)) > 1e-4:
+            lo, hi = t, nt
+            while hi - lo > tol:
+                mid = (lo + hi) / 2
+                if overlap(a, at(mid)) > 1e-4:
+                    hi = mid
+                else:
+                    lo = mid
+            return round(lo, 3)  # last free position
+        if nt >= limit:
+            return None
+        t = nt
+    raise RuntimeError("travel did not converge")
 
 
 def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0):

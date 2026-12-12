@@ -188,7 +188,7 @@ def build(name: str, code: str | None = None, path: str | None = None, timeout_s
     fillets with sizes and positions, warnings). Pass the Python source as `code`, or `path` to a
     .py file. `from build123d import *` is already done. The final shape must be assigned to
     `result` (or be the only BuildPart in the script). Exports model.step and model.stl.
-    Re-building with the same name replaces the model; the previous source is kept as model.prev.py."""
+    Re-building with the same name replaces the model (previous source kept as model.prev.py); a failed rebuild keeps the last good model and saves the failing source as model.failed.py."""
     if (code is None) == (path is None):
         return "Give exactly one of `code` or `path`."
     if err := _name_error(name):
@@ -197,13 +197,15 @@ def build(name: str, code: str | None = None, path: str | None = None, timeout_s
     d = _model_dir(name)
     d.mkdir(parents=True, exist_ok=True)
     cur = d / "model.py"
-    if cur.exists():
-        cur.replace(d / "model.prev.py")
-    cur.write_text(src)
-    # keep the last good outputs aside; restore them if this build fails (atomic rebuild)
+    # keep the last good outputs (and their source) aside; restore them if this build fails
     keep = d / ".last_good"
     shutil.rmtree(keep, ignore_errors=True)
     keep.mkdir()
+    if cur.exists():
+        shutil.copy2(cur, d / "model.prev.py")
+        if (d / "model.step").exists():
+            shutil.copy2(cur, keep / "model.py")
+    cur.write_text(src)
     outputs = ("model.step", "model.stl", "inspect.json", "views.png")
     for f in outputs:
         if (d / f).exists():
@@ -215,8 +217,12 @@ def build(name: str, code: str | None = None, path: str | None = None, timeout_s
         for f in restored:
             (keep / f).replace(d / f)
         if restored:
-            text += ("\nThe last good build is kept (STEP/STL/report unchanged); the failing source "
-                     "is model.py and the source of the kept build is model.prev.py.")
+            # model.py must always match the outputs: put the good source back
+            cur.replace(d / "model.failed.py")
+            if (keep / "model.py").exists():
+                (keep / "model.py").replace(cur)
+            text += ("\nThe last good build is kept: STEP/STL/report and model.py are unchanged. "
+                     "The failing source is saved as model.failed.py.")
     shutil.rmtree(keep, ignore_errors=True)
     return text
 
