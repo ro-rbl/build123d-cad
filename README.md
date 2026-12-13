@@ -35,3 +35,10 @@ claude mcp add build123d-cad -s user -- /ABS/PATH/.venv/bin/python /ABS/PATH/cad
 - No printability (overhang/bridge) check and no requirement checks (`check(name, rules)`) yet.
 - The renderer is a pure-numpy z-buffer: fine up to tens of thousands of triangles, slower beyond.
 - A running MCP client keeps the server process it started: restart the client (or reconnect the server) to get new tools.
+
+## Claude Desktop extension
+`extension/` packages this server as a one-click Claude Desktop extension (`.mcpb`).
+```bash
+extension/pack.sh        # copies cadmcp/*.py + requirements.txt in, validates, writes build123d-cad.mcpb
+```
+Double-click `build123d-cad.mcpb` (or Claude Desktop → Settings → Extensions → Install) to install. The extension runs `uv` to create its Python environment on first launch, which takes a few minutes once. Models go to `~/Documents/build123d-cad` unless you change the folder in the extension's settings. It runs model code locally as Python, so it is for this Mac only and is not a remote connector.
