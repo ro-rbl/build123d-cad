@@ -177,15 +177,23 @@ def _point_on(f):
     return (a + b + c) / 3
 
 
-def wall_thickness(shape, samples_per_face=1, max_faces=400, thin=1.2):
+def wall_thickness(shape, samples_per_face=1, max_faces=400, thin=1.2, budget_s=15.0):
     """Thickness measured from planar faces inward along -normal (one probe per face centre).
 
-    Returns min, and every face thinner than `thin`, with location."""
+    Largest faces are probed first, within a time budget (meshes from STL have thousands of tiny
+    faces). Returns min, and every face thinner than `thin`, with location; `partial` is true if
+    the budget or face cap stopped it before every planar face was probed."""
+    import time
     from build123d import GeomType
     res = []
-    for f in shape.faces()[:max_faces]:
-        if f.geom_type != GeomType.PLANE or f.area < 0.05:
-            continue
+    planar = sorted((f for f in shape.faces() if f.geom_type == GeomType.PLANE and f.area >= 0.05),
+                    key=lambda f: -f.area)
+    t_end = time.monotonic() + budget_s
+    probed = 0
+    for f in planar[:max_faces]:
+        if time.monotonic() > t_end:
+            break
+        probed += 1
         c = _point_on(f)
         if c is None:
             continue
@@ -197,12 +205,14 @@ def wall_thickness(shape, samples_per_face=1, max_faces=400, thin=1.2):
         ds = sorted((p - start).dot(-n) for p, _ in hits if (p - start).dot(-n) > 1e-6)
         if ds:
             res.append((round(ds[0] + 1e-4, 3), r3(c, 2), r3(n, 3)))
+    partial = probed < len(planar)
     if not res:
-        return {"min": None, "thin": []}
+        return {"min": None, "thin": [], "partial": partial}
     res.sort()
     vals = [t for t, _, _ in res]
     return {"min": vals[0], "min_at": res[0][1], "min_normal": res[0][2],
             "median": vals[len(vals) // 2], "faces_probed": len(vals),
+            "planar_faces": len(planar), "partial": partial,
             "thin_threshold": thin,
             "thin": [{"t": t, "at": p, "normal": n} for t, p, n in res if t < thin][:20]}
 

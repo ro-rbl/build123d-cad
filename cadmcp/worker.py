@@ -213,7 +213,8 @@ def cmd_build(model_dir: Path):
     try:
         report["openings_by_side"] = perceive.openings(shape)
         wt = perceive.wall_thickness(shape)
-        report["wall_min"] = {"t": wt["min"], "at": wt.get("min_at")}
+        report["wall_min"] = {"t": wt["min"], "at": wt.get("min_at"), "partial": wt.get("partial", False),
+                              "probed": wt.get("faces_probed"), "of": wt.get("planar_faces")}
     except Exception as e:  # noqa: BLE001 - perception is extra; never fail a good build on it
         report["warnings"].append(f"perception failed: {type(e).__name__}: {e}")
     export_step(shape, str(model_dir / "model.step"))
@@ -247,7 +248,7 @@ def tessellate_by_face(shape, tol):
     return np.array(verts, float), np.array(tris, int), np.array(fids, int)
 
 
-def rasterize(V, T, fid, d, up, scale, center, px):
+def rasterize(V, T, fid, d, up, scale, center, px, return_z=False):
     d = np.array(d, float); d /= np.linalg.norm(d)
     f = -d
     r = np.cross(f, up); r /= np.linalg.norm(r)
@@ -301,7 +302,8 @@ def rasterize(V, T, fid, d, up, scale, center, px):
     base = np.array([0.50, 0.68, 0.92])
     img[obj] = shade[obj, None] * base
     img[edge] = (0.08, 0.10, 0.15)
-    return (img * 255).astype(np.uint8)
+    img = (img * 255).astype(np.uint8)
+    return (img, zbuf) if return_z else img
 
 
 def cmd_render(model_dir: Path, px: int):
@@ -340,8 +342,21 @@ def _load(model_dir: Path):
 
 
 def cmd_perceive(mode, args):
-    """describe/section/ray/fit; args is a JSON object."""
+    """describe/section/ray/fit/labels/drawing; args is a JSON object."""
     a = json.loads(args)
+    if mode in ("labels", "drawing"):
+        import annotate
+        d = Path(a["dir"])
+        shape = _load(d)
+        rep = json.loads((d / "inspect.json").read_text()) if (d / "inspect.json").exists() else {}
+        if mode == "labels":
+            png = d / f"labeled_{a['view']}.png"
+            placed = annotate.render_labeled(shape, png, a["view"], a.get("labels"), a.get("auto", True),
+                                             rep, int(a.get("px", 900)))
+            return {"ok": True, "png": str(png), "labels": placed}
+        res = annotate.drawing(shape, d, rep, tuple(a["views"]), a.get("title"),
+                               a.get("openings", True), a.get("holes", True))
+        return {"ok": True, **res}
     if mode == "describe":
         return {"ok": True, **perceive.describe(_load(Path(a["dir"])))}
     if mode == "section":

@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "build123d-cad",
   "display_name": "build123d CAD",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Parametric CAD for Claude: build build123d models, import STEP/STL parts, read them as exact numbers (openings, wall thickness, sections, rays, part fit), render views, export STEP and STL.",
   "long_description": "Claude writes build123d (Python) models; the server builds them in an isolated process with a timeout and returns a numeric report: size, volume, holes and bosses, every opening through each side with exact bounds, and the thinnest wall. `describe`, `section`, `ray` and `fit` answer geometry questions exactly; `render_views` shows a 4-view sheet. Models run locally as Python on this Mac: only install it if you trust the code Claude writes for you to run here.",
   "author": {
@@ -85,6 +85,14 @@
     {
       "name": "get_source",
       "description": "Current model source."
+    },
+    {
+      "name": "render_labeled",
+      "description": "A view with callout labels and leader lines."
+    },
+    {
+      "name": "drawing",
+      "description": "Dimensioned 2D drawing (SVG/PDF/PNG)."
     }
   ],
   "compatibility": {

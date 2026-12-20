@@ -29,7 +29,7 @@ mcp = MCPServer(
         "`build` (the code must leave the final shape in a variable named `result`), read the "
         "numeric report (it lists holes, bosses and every opening through each side with exact "
         "bounds), check details with `describe`, `section`, `ray`, and parts against each other "
-        "with `fit`; use `render_views` to confirm the overall look. Check every numeric "
+        "with `fit`; use `render_views` to confirm the overall look, `render_labeled` for a view with callouts, and `drawing` for a dimensioned 2D drawing (SVG/PDF). Check every numeric "
         "requirement against these numbers, not the picture. A model can publish its own "
         "measurements by setting a dict named `report`; print() output is returned too. "
         "Outside parts (STEP/BREP/STL, downloaded by the user) come in with `import_model`; "
@@ -99,7 +99,10 @@ def _fmt_report(name: str, r: dict) -> str:
             out.append(f"  {f['count']}x {f['type']:<15} {size:<18} axis {f['axis']}  at {f['at']}{more}")
     out.extend(_fmt_openings(r.get("openings_by_side")))
     if r.get("wall_min", {}).get("t") is not None:
-        out.append(f"thinnest wall (probe from planar faces): {r['wall_min']['t']} mm at {r['wall_min']['at']}")
+        wm = r["wall_min"]
+        part = (f"  (PARTIAL: largest {wm['probed']} of {wm['of']} planar faces probed; use describe/ray "
+                "for the rest)") if wm.get("partial") else ""
+        out.append(f"thinnest wall (probe from planar faces): {wm['t']} mm at {wm['at']}{part}")
     if r.get("model_report"):
         out.append("model report: " + json.dumps(r["model_report"]))
     if r.get("model_output"):
@@ -313,6 +316,66 @@ def render_views(name: str, size_px: int = 450) -> list:
     if not r.get("ok"):
         return [f"Render failed: {r.get('error')}\n" + "\n".join(r.get("traceback_tail", []))]
     return [Image(path=r["png"]), f"{r['png']}  ({r['triangles']} triangles)"]
+
+
+@mcp.tool()
+def render_labeled(name: str, view: str = "iso", labels: list[dict] | None = None,
+                   auto: bool = True, size_px: int = 900) -> list:
+    """One shaded view with callout labels (text box, leader line, dot on the point).
+
+    view: iso, iso_back, iso_left, iso_below, front, back, left, right, top, bottom.
+    labels: your own callouts, each {"text": "USB-C", "at": [x, y, z]} in world mm.
+    auto: also label hole/boss groups, openings through the sides and walls under 1.2 mm, taken
+    from the build report (only the ones visible from this view).
+    Labels sit in the side margins so they never cover the part. The reply lists every label
+    with the 3D point it marks and whether that point is visible; a hidden point gets a dashed
+    leader. Saved as labeled_<view>.png in the model folder."""
+    if err := _built(name):
+        return [err]
+    size_px = max(400, min(1400, int(size_px)))
+    for lab in labels or []:
+        if not isinstance(lab, dict) or "text" not in lab or len(lab.get("at", [])) != 3:
+            return ['each label must be {"text": "...", "at": [x, y, z]}']
+    r = _run_worker(["labels", json.dumps({"dir": str(_model_dir(name)), "view": view, "labels": labels,
+                                           "auto": auto, "px": size_px})], 180)
+    if not r.get("ok"):
+        return [f"render_labeled failed: {r.get('error')}\n" + "\n".join(r.get("traceback_tail", []))]
+    lines = [f"{r['png']}"]
+    for lab in r["labels"]:
+        vis = "visible" if lab["visible"] else "HIDDEN from this view"
+        src = "auto" if lab["auto"] else "yours"
+        lines.append(f"  [{src}] {lab['text']!r} -> {lab['points']}  ({vis})")
+    return [Image(path=r["png"]), "\n".join(lines)]
+
+
+@mcp.tool()
+def drawing(name: str, views: list[str] | None = None, title: str | None = None,
+            openings: bool = True, holes: bool = True) -> list:
+    """2D engineering drawing of a built model: third-angle front/top/right views with visible
+    edges and hidden edges dashed, overall dimensions on every view, hole callouts (count x D) where
+    the hole points at the viewer, and the size of each opening through the side that view faces.
+    Writes drawing.svg (vector, true mm), drawing.png and drawing.pdf to the model folder, returns
+    the PNG plus every dimension it drew as numbers."""
+    if err := _built(name):
+        return [err]
+    views = views or ["front", "top", "right"]
+    bad = [v for v in views if v not in ("front", "top", "right")]
+    if bad or not views:
+        return [f"views must be some of front, top, right (got {views})"]
+    r = _run_worker(["drawing", json.dumps({"dir": str(_model_dir(name)), "views": views, "title": title,
+                                            "openings": openings, "holes": holes})], 240)
+    if not r.get("ok"):
+        return [f"drawing failed: {r.get('error')}\n" + "\n".join(r.get("traceback_tail", []))]
+    lines = [f"files: {r['files']['svg']} , {r['files']['pdf']} , {r['files']['png']}",
+             f"sheet {r['sheet_mm'][0]} x {r['sheet_mm'][1]} mm (SVG is true scale 1:1)"]
+    for d in r["dimensions"]:
+        if "overall" in d:
+            lines.append(f"  {d['view']}: overall {d['axes'][0]} {d['overall'][0]} x {d['axes'][1]} {d['overall'][1]}")
+        elif "callout" in d:
+            lines.append(f"  {d['view']}: {d['callout']} (first at {d['at']})")
+        else:
+            lines.append(f"  {d['view']}: opening {d['opening']} at {d['bounds']}")
+    return [Image(path=r["files"]["png"]), "\n".join(lines)]
 
 
 @mcp.tool()

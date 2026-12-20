@@ -88,8 +88,8 @@ async def main():
                                    env={"CAD_MODELS_DIR": str(HERE.parent / "cad_models_test")})
     async with Client(params) as c:
         tools = sorted(t.name for t in (await c.list_tools()).tools)
-        check(tools == ["build", "describe", "fit", "get_source", "import_model", "inspect", "list_models",
-                       "ray", "render_views", "section"], f"tools {tools}")
+        check(tools == ["build", "describe", "drawing", "fit", "get_source", "import_model", "inspect",
+                       "list_models", "ray", "render_labeled", "render_views", "section"], f"tools {tools}")
 
         r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE}))
         print(r)
@@ -199,6 +199,31 @@ async def main():
         fj = json.loads(r)
         check(fj["min_gap"] == 50.0 and fj["travel"]["-x"] == 50.0,
               "fit works on a sewn STL solid: 50 mm gap, 50 mm travel to contact", r)
+
+        # ---- labels and drawings
+        res = await c.call_tool("render_labeled", {"name": "plate", "labels": [
+            {"text": "top of boss", "at": [0, 0, 12.5]}, {"text": "under the plate", "at": [0, 0, -10]}]})
+        r = txt(res)
+        print(r)
+        check("image" in [x.type for x in res.content], "render_labeled returns an image", r)
+        check("'4x hole D3.4 x 5'" in r and "(visible)" in r, "auto label for the 4 holes, visible", r)
+        check("'top of boss' -> [[0.0, 0.0, 12.5]]  (visible)" in r, "own label on a visible point", r)
+        check("'under the plate' -> [[0.0, 0.0, -10.0]]  (HIDDEN" in r, "own label on a hidden point flagged", r)
+        r = txt(await c.call_tool("render_labeled", {"name": "plate", "labels": [{"text": "no point"}]}))
+        check("must be" in r, "malformed label refused", r)
+        res = await c.call_tool("drawing", {"name": "notchbox", "title": "test box"})
+        r = txt(res)
+        print(r)
+        check("image" in [x.type for x in res.content], "drawing returns an image", r)
+        check("front: overall x 40.0 x z 10.0" in r and "top: overall x 40.0 x y 20.0" in r
+              and "right: overall y 20.0 x z 10.0" in r, "drawing overall dims per view", r)
+        check("top: 1x D4" in r and "right: opening 6 x 4" in r, "hole callout and +x notch size", r)
+        nd = tdir / "notchbox"
+        svg = (nd / "drawing.svg").read_text()
+        check(svg.startswith("<svg") and "test box" in svg and (nd / "drawing.pdf").stat().st_size > 1000,
+              "SVG (with title) and PDF written", svg[:200])
+        r = txt(await c.call_tool("drawing", {"name": "notchbox", "views": ["side"]}))
+        check("views must be" in r, "unknown view refused", r)
 
         r = txt(await c.call_tool("inspect", {"name": "plate"}))
         check("4x hole" in r, "inspect returns cached report", r)
