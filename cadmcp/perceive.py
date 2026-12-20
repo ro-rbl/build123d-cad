@@ -253,6 +253,10 @@ def travel(a, b, direction, limit=10.0, tol=0.0005, min_step=0.01, max_iter=2000
 def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0):
     """Seated check for b on a: interference, minimum gap, and free travel per direction."""
     v = overlap(a, b)
+    if v > 1e-4:  # already interfering: no travel to measure, skip the costly per-direction booleans
+        return {"interference_mm3": v, "min_gap": 0.0,
+                "travel": {name: 0.0 for name in directions},
+                "note": "parts already overlap when seated; travel is 0 in every direction"}
     out = {"interference_mm3": v, "min_gap": gap(a, b), "travel": {}}
     for name in directions:
         t = travel(a, b, DIRS[name], limit)

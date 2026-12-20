@@ -3,6 +3,7 @@
 Run: <venv>/bin/python server.py      (stdio transport)
 Env: CAD_MODELS_DIR  where models are kept (default: ./cad_models next to this file's parent)
 """
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,8 @@ from mcp.server.mcpserver.utilities.types import Image
 
 HERE = Path(__file__).resolve().parent
 WORKER = HERE / "worker.py"
+sys.path.insert(0, str(HERE))
+import importers  # noqa: E402
 MODELS = Path(os.environ.get("CAD_MODELS_DIR", HERE.parent / "cad_models")).resolve()
 MODELS.mkdir(parents=True, exist_ok=True)
 
@@ -29,6 +32,8 @@ mcp = MCPServer(
         "with `fit`; use `render_views` to confirm the overall look. Check every numeric "
         "requirement against these numbers, not the picture. A model can publish its own "
         "measurements by setting a dict named `report`; print() output is returned too. "
+        "Outside parts (STEP/BREP/STL, downloaded by the user) come in with `import_model`; "
+        "any model can then use `load_model(\"name\")` to fit or combine with it. "
         "Outputs STEP and STL per model."
     ),
 )
@@ -194,6 +199,10 @@ def build(name: str, code: str | None = None, path: str | None = None, timeout_s
     if err := _name_error(name):
         return err
     src = code if code is not None else Path(path).expanduser().read_text()
+    return _build_src(name, src, timeout_s)
+
+
+def _build_src(name: str, src: str, timeout_s: int) -> str:
     d = _model_dir(name)
     d.mkdir(parents=True, exist_ok=True)
     cur = d / "model.py"
@@ -225,6 +234,56 @@ def build(name: str, code: str | None = None, path: str | None = None, timeout_s
                      "The failing source is saved as model.failed.py.")
     shutil.rmtree(keep, ignore_errors=True)
     return text
+
+
+@mcp.tool()
+def import_model(name: str, path: str, scale: float = 1.0, rotate: list[float] | None = None,
+                 move: list[float] | None = None, timeout_s: int = 180) -> str:
+    """Import an outside CAD file (.step/.stp, .brep, or .stl) from a local path as a model.
+
+    The file is checked (type, size, header), copied into the model's own folder and parsed only:
+    nothing in it is executed. STEP/BREP keep exact geometry; STL triangles are sewn into a
+    solid (or a shell if the mesh is open). Units are taken as mm: pass scale=25.4 for an inch
+    file. rotate=[rx, ry, rz] degrees (X, then Y, then Z), then move=[x, y, z] place it, e.g. to
+    sit a board on your standoffs. Returns the normal build report; then use describe/fit/render.
+    Other models can use it with `load_model("<name>")`. Download files yourself: this tool
+    takes local paths only, never URLs."""
+    if err := _name_error(name):
+        return err
+    if re.match(r"^[a-z][a-z0-9+.-]*://", path.strip(), re.I):
+        return ("import_model takes a local file path, not a URL. Download the file yourself "
+                "(check the source and licence), then pass its path.")
+    src = Path(path).expanduser()
+    if not src.is_file():
+        return f"No such file: {src}"
+    try:
+        kind = importers.kind_of(src)
+    except ValueError as e:
+        return str(e)
+    size = src.stat().st_size
+    if size > importers.MAX_BYTES:
+        return f"File is {size / 1e6:.0f} MB; the limit is {importers.MAX_BYTES / 1e6:.0f} MB."
+    if bad := importers.sniff(src, kind):
+        return f"Refused {src.name}: {bad}."
+    d = _model_dir(name)
+    old_src = d / "model.py"
+    if old_src.exists() and "load_import(" not in old_src.read_text():
+        return (f"Model '{name}' exists and was not made by import_model; pick another name "
+                "so the hand-written model is not replaced.")
+    d.mkdir(parents=True, exist_ok=True)
+    stored = "import" + src.suffix.lower()
+    for old in d.glob("import.*"):
+        old.unlink()
+    shutil.copy2(src, d / stored)
+    digest = hashlib.sha256((d / stored).read_bytes()).hexdigest()[:16]
+    rot = [float(x) for x in (rotate or [0, 0, 0])]
+    mov = [float(x) for x in (move or [0, 0, 0])]
+    code = (f"# Imported by import_model: {src.name} ({kind}, {size} bytes, sha256 {digest}...)\n"
+            f"# Edit SCALE/ROTATE/MOVE and rebuild to re-place it.\n"
+            f"SCALE = {float(scale)!r}\nROTATE = {rot!r}   # degrees about X, then Y, then Z\n"
+            f"MOVE = {mov!r}\n"
+            f"result = load_import({stored!r}, SCALE, ROTATE, MOVE)\n")
+    return f"Imported {src.name} as '{name}' ({kind}, {size} bytes).\n" + _build_src(name, code, timeout_s)
 
 
 @mcp.tool()

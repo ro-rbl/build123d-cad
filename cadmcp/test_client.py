@@ -88,8 +88,8 @@ async def main():
                                    env={"CAD_MODELS_DIR": str(HERE.parent / "cad_models_test")})
     async with Client(params) as c:
         tools = sorted(t.name for t in (await c.list_tools()).tools)
-        check(tools == ["build", "describe", "fit", "get_source", "inspect", "list_models", "ray",
-                       "render_views", "section"], f"tools {tools}")
+        check(tools == ["build", "describe", "fit", "get_source", "import_model", "inspect", "list_models",
+                       "ray", "render_views", "section"], f"tools {tools}")
 
         r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE}))
         print(r)
@@ -168,6 +168,37 @@ async def main():
         fj = json.loads(r)
         check(fj["travel"]["+x"] == 3.0 and fj["travel"]["-x"] == "> 10.0",
               "fit: travel stops at a thin wall (no tunnelling), free the other way", r)
+
+        # ---- import_model
+        tdir = HERE.parent / "cad_models_test"
+        pdir = tdir / "plate"
+        r = txt(await c.call_tool("import_model", {"name": "imp_step", "path": str(pdir / "model.step")}))
+        print(r)
+        check("bbox 60.0 x 40.0 x 15.0" in r and "4x hole" in r and "D3.4" in r,
+              "STEP import keeps exact size and 4 D3.4 holes", r)
+        r = txt(await c.call_tool("import_model", {"name": "imp_stl", "path": str(pdir / "model.stl")}))
+        print(r)
+        check("solids=1" in r and "valid=True" in r and "bbox 60.0 x 40.0 x 15.0" in r,
+              "STL import sews into one valid solid, same size", r)
+        r = txt(await c.call_tool("import_model", {"name": "imp_moved", "path": str(pdir / "model.step"),
+                                                    "rotate": [0, 0, 90], "move": [100, 0, 0]}))
+        check("bbox 40.0 x 60.0 x 15.0" in r and "min [80.0, -30.0, -2.5]" in r,
+              "import rotate 90 about Z then move +100 x", r)
+        r = txt(await c.call_tool("import_model", {"name": "imp_url", "path": "https://example.com/x.step"}))
+        check("not a URL" in r, "URL is refused", r)
+        fake = tdir / "fake.step"
+        fake.write_text("print('hi')\n")
+        r = txt(await c.call_tool("import_model", {"name": "imp_fake", "path": str(fake)}))
+        check("Refused fake.step" in r and "ISO-10303-21" in r, "non-STEP bytes with .step name refused", r)
+        r = txt(await c.call_tool("import_model", {"name": "plate", "path": str(pdir / "model.step")}))
+        check("was not made by import_model" in r, "import will not overwrite a hand-built model", r)
+        r = txt(await c.call_tool("build", {"name": "uses_import",
+                                             "code": "result = load_model('imp_step') - Box(10, 10, 100)"}))
+        check("OK 'uses_import'" in r and "solids=1" in r, "load_model() makes an imported part usable in a build", r)
+        r = txt(await c.call_tool("fit", {"a": "imp_stl", "b": "imp_moved", "directions": ["-x"], "limit": 60}))
+        fj = json.loads(r)
+        check(fj["min_gap"] == 50.0 and fj["travel"]["-x"] == 50.0,
+              "fit works on a sewn STL solid: 50 mm gap, 50 mm travel to contact", r)
 
         r = txt(await c.call_tool("inspect", {"name": "plate"}))
         check("4x hole" in r, "inspect returns cached report", r)

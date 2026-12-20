@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import importers  # noqa: E402
 import perceive  # noqa: E402
 
 # ---------------------------------------------------------------- error hints
@@ -162,6 +163,26 @@ def inspect_shape(shape):
 def cmd_build(model_dir: Path):
     src = (model_dir / "model.py").read_text()
     ns = {"__name__": "__model__"}
+
+    def load_import(filename, scale=1.0, rotate=(0, 0, 0), move=(0, 0, 0)):
+        """Load an imported file kept in this model's folder (read-only parse, never run)."""
+        f = (model_dir / filename).resolve()
+        if f.parent != model_dir.resolve():
+            raise ValueError("load_import only reads files inside this model's own folder")
+        return importers.place(importers.load_file(f), scale, tuple(rotate), tuple(move))
+
+    def load_model(name):
+        """The last good built shape of another model, e.g. an imported board, for fits/booleans."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+            raise ValueError(f"bad model name {name!r}")
+        f = model_dir.parent / name / "model.step"
+        if not f.exists():
+            raise FileNotFoundError(f"model {name!r} has no successful build")
+        from build123d import import_step
+        return import_step(str(f))
+
+    ns["load_import"] = load_import
+    ns["load_model"] = load_model
     out = io.StringIO()
     try:
         exec("from build123d import *", ns)  # noqa: S102 - running the agent's model code is this worker's job; isolated process

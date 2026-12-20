@@ -2,10 +2,12 @@
   "manifest_version": "0.2",
   "name": "build123d-cad",
   "display_name": "build123d CAD",
-  "version": "0.2.0",
-  "description": "Parametric CAD for Claude: build build123d models, read them as exact numbers (openings, wall thickness, sections, rays, part fit), render views, export STEP and STL.",
+  "version": "0.3.0",
+  "description": "Parametric CAD for Claude: build build123d models, import STEP/STL parts, read them as exact numbers (openings, wall thickness, sections, rays, part fit), render views, export STEP and STL.",
   "long_description": "Claude writes build123d (Python) models; the server builds them in an isolated process with a timeout and returns a numeric report: size, volume, holes and bosses, every opening through each side with exact bounds, and the thinnest wall. `describe`, `section`, `ray` and `fit` answer geometry questions exactly; `render_views` shows a 4-view sheet. Models run locally as Python on this Mac: only install it if you trust the code Claude writes for you to run here.",
-  "author": { "name": "DDDDDoge" },
+  "author": {
+    "name": "DDDDDoge"
+  },
   "license": "MIT",
   "server": {
     "type": "python",
@@ -13,11 +15,18 @@
     "mcp_config": {
       "command": "${user_config.uv_path}",
       "args": [
-        "run", "--no-project", "--python", "3.12",
-        "--with-requirements", "${__dirname}/requirements.txt",
-        "python", "${__dirname}/server/server.py"
+        "run",
+        "--no-project",
+        "--python",
+        "3.12",
+        "--with-requirements",
+        "${__dirname}/requirements.txt",
+        "python",
+        "${__dirname}/server/server.py"
       ],
-      "env": { "CAD_MODELS_DIR": "${user_config.models_dir}" }
+      "env": {
+        "CAD_MODELS_DIR": "${user_config.models_dir}"
+      }
     }
   },
   "user_config": {
@@ -37,16 +46,60 @@
     }
   },
   "tools": [
-    { "name": "build", "description": "Build a build123d model and return a numeric report; exports STEP and STL." },
-    { "name": "describe", "description": "Structured read of a part: openings per side, wall thickness, sections." },
-    { "name": "section", "description": "Exact planar cut through a part." },
-    { "name": "ray", "description": "Material along a ray: thickness, screw paths." },
-    { "name": "fit", "description": "Interference, minimum gap and free travel between two parts." },
-    { "name": "render_views", "description": "Iso/Front/Top/Right render sheet." },
-    { "name": "inspect", "description": "Last good build report." },
-    { "name": "list_models", "description": "Models and their status." },
-    { "name": "get_source", "description": "Current model source." }
+    {
+      "name": "build",
+      "description": "Build a build123d model and return a numeric report; exports STEP and STL."
+    },
+    {
+      "name": "import_model",
+      "description": "Import a local STEP/BREP/STL file as a model (parsed only, never run)."
+    },
+    {
+      "name": "describe",
+      "description": "Structured read of a part: openings per side, wall thickness, sections."
+    },
+    {
+      "name": "section",
+      "description": "Exact planar cut through a part."
+    },
+    {
+      "name": "ray",
+      "description": "Material along a ray: thickness, screw paths."
+    },
+    {
+      "name": "fit",
+      "description": "Interference, minimum gap and free travel between two parts."
+    },
+    {
+      "name": "render_views",
+      "description": "Iso/Front/Top/Right render sheet."
+    },
+    {
+      "name": "inspect",
+      "description": "Last good build report."
+    },
+    {
+      "name": "list_models",
+      "description": "Models and their status."
+    },
+    {
+      "name": "get_source",
+      "description": "Current model source."
+    }
   ],
-  "compatibility": { "platforms": ["darwin"], "runtimes": { "python": ">=3.12" } },
-  "keywords": ["cad", "build123d", "3d-printing", "step", "stl"]
+  "compatibility": {
+    "platforms": [
+      "darwin"
+    ],
+    "runtimes": {
+      "python": ">=3.12"
+    }
+  },
+  "keywords": [
+    "cad",
+    "build123d",
+    "3d-printing",
+    "step",
+    "stl"
+  ]
 }
