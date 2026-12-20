@@ -51,10 +51,14 @@ def auto_labels(report, max_labels=12):
         text = f"{n}x {word} D{dia:g}" + (f" x {ln:g}" if ln else "")
         out.append({"text": text, "points": f["at"], "axis": f["axis"], "half": (ln or 0) / 2,
                     "kind": word})
+    hole_d = {round(f["diameter"], 2) for f in report.get("cylindrical_features", []) if f["type"] == "hole"}
     for side, v in (report.get("openings_by_side") or {}).items():
         for o in v["openings"]:
             if o["kind"] == "open side":
                 continue
+            w0, h0 = o["size"]
+            if abs(w0 - h0) < 0.05 and round(w0, 2) in hole_d:
+                continue  # a round hole, already labelled from the cylinder list
             plane_axis, plane_at = v["probe_plane"].split(" = ")
             p = {plane_axis: float(plane_at)}
             for k, (lo, hi) in o["bounds"].items():

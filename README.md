@@ -1,4 +1,4 @@
-# build123d-cad MCP server (v0.4)
+# build123d-cad MCP server (v0.5)
 
 Lets an agent build parametric CAD (build123d, units mm) and *perceive* it as exact numbers: openings, wall thickness, sections, rays and part-to-part fit. Renders are for confirming the overall look, not for measuring.
 
@@ -14,6 +14,7 @@ Lets an agent build parametric CAD (build123d, units mm) and *perceive* it as ex
 | `import_model(name, path, scale?, rotate?, move?)` | Bring in an outside part from a **local** file: `.step/.stp` and `.brep` keep exact geometry, `.stl` is sewn into a solid. The file is checked (type, size up to 200 MB, header bytes), copied into the model folder and only parsed, never run. URLs are refused: download the file yourself. Then any model can use it with `load_model("name")`, and `fit`/`describe` work on it like any other part. |
 | `render_labeled(name, view?, labels?, auto?)` | One shaded view with callouts: text box, leader, dot on the point. `labels=[{"text": "USB-C", "at": [x, y, z]}]` for your own; `auto` labels hole/boss groups, openings and thin walls from the report. Labels sit in the margins, never on the part; the reply says which points are hidden from that view (dashed leader). |
 | `drawing(name, views?, title?)` | Third-angle 2D drawing (front/top/right) with hidden lines dashed, overall dimensions, hole callouts and the size of every opening. Writes `drawing.svg` (vector, true 1:1 mm), `drawing.pdf` and `drawing.png`, and lists every dimension it drew. |
+| `animate(name, mode, parts?, labels?, ...)` | GIF (and MP4 with ffmpeg) at a fixed scale: `turntable` (camera orbits), `explode` (`parts=[{"name": "lid", "move": [0, 0, 35]}]` slide out and back, one colour per part), `section` (a cut plane sweeps along `axis`, cut faces orange). Labels ride on their part; boxes stay in the margins, a box greys out while its point is hidden. Returns a 4-keyframe strip and where every label points in each keyframe. |
 | `inspect(name)` | Last good report, no rebuild. |
 | `render_views(name, size_px)` | 2x2 sheet (Iso/Front/Top/Right), same scale, B-rep edges drawn. |
 | `list_models()` / `get_source(name)` | Housekeeping. |
@@ -23,7 +24,7 @@ Models live in `$CAD_MODELS_DIR` (default `cad_models/` in the repo root, git-ig
 ## Setup and test
 ```bash
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python cadmcp/test_client.py     # 47 end-to-end checks over stdio
+.venv/bin/python cadmcp/test_client.py     # 53 end-to-end checks over stdio
 ```
 It writes its models to `cad_models_test/`, which is safe to delete.
 

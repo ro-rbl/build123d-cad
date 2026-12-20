@@ -88,7 +88,7 @@ async def main():
                                    env={"CAD_MODELS_DIR": str(HERE.parent / "cad_models_test")})
     async with Client(params) as c:
         tools = sorted(t.name for t in (await c.list_tools()).tools)
-        check(tools == ["build", "describe", "drawing", "fit", "get_source", "import_model", "inspect",
+        check(tools == ["animate", "build", "describe", "drawing", "fit", "get_source", "import_model", "inspect",
                        "list_models", "ray", "render_labeled", "render_views", "section"], f"tools {tools}")
 
         r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE}))
@@ -224,6 +224,30 @@ async def main():
               "SVG (with title) and PDF written", svg[:200])
         r = txt(await c.call_tool("drawing", {"name": "notchbox", "views": ["side"]}))
         check("views must be" in r, "unknown view refused", r)
+
+        # ---- animations
+        res = await c.call_tool("animate", {"name": "cup", "mode": "explode", "frames": 12,
+                                            "parts": [{"name": "lidblock", "move": [0, 0, 20]}],
+                                            "labels": [{"text": "lid top", "at": [15, 15, 4.5], "part": "lidblock"}]})
+        r = txt(res)
+        print(r)
+        check("image" in [x.type for x in res.content] and "anim_explode.gif" in r, "explode makes a GIF + keyframes", r)
+        check("'lid top' at [15.0, 15.0, 24.5] visible" in r, "label rides with the moved part (+20 z at 100%)", r)
+        gif = tdir / "cup" / "anim_explode.gif"
+        from PIL import Image as PImage
+        with PImage.open(gif) as g:  # Pillow merges identical held frames, so check total play time
+            total = 0
+            for k in range(getattr(g, "n_frames", 1)):
+                g.seek(k)
+                total += g.info.get("duration", 0)
+            # GIF stores frame times in 1/100 s, so 83 ms becomes 80 ms
+            check(total == 12 * (int(1000 / 12) // 10 * 10), f"GIF plays 12 frames' worth ({total} ms)")
+        r = txt(await c.call_tool("animate", {"name": "cup", "mode": "section", "axis": "x", "frames": 8, "auto": False}))
+        check("cut at x =" in r and "anim_section.gif" in r, "section sweep runs", r)
+        r = txt(await c.call_tool("animate", {"name": "cup", "mode": "explode"}))
+        check("needs at least one part with a move" in r, "explode without a move refused", r)
+        r = txt(await c.call_tool("animate", {"name": "cup", "view": "top"}))
+        check("view must be" in r, "top view refused for animation", r)
 
         r = txt(await c.call_tool("inspect", {"name": "plate"}))
         check("4x hole" in r, "inspect returns cached report", r)

@@ -29,7 +29,7 @@ mcp = MCPServer(
         "`build` (the code must leave the final shape in a variable named `result`), read the "
         "numeric report (it lists holes, bosses and every opening through each side with exact "
         "bounds), check details with `describe`, `section`, `ray`, and parts against each other "
-        "with `fit`; use `render_views` to confirm the overall look, `render_labeled` for a view with callouts, and `drawing` for a dimensioned 2D drawing (SVG/PDF). Check every numeric "
+        "with `fit`; use `render_views` to confirm the overall look, `render_labeled` for a view with callouts, `drawing` for a dimensioned 2D drawing (SVG/PDF), and `animate` for a turntable, exploded or section-sweep GIF/MP4 with labels. Check every numeric "
         "requirement against these numbers, not the picture. A model can publish its own "
         "measurements by setting a dict named `report`; print() output is returned too. "
         "Outside parts (STEP/BREP/STL, downloaded by the user) come in with `import_model`; "
@@ -376,6 +376,73 @@ def drawing(name: str, views: list[str] | None = None, title: str | None = None,
         else:
             lines.append(f"  {d['view']}: opening {d['opening']} at {d['bounds']}")
     return [Image(path=r["files"]["png"]), "\n".join(lines)]
+
+
+@mcp.tool()
+def animate(name: str, mode: str = "turntable", parts: list[dict] | None = None, view: str = "iso",
+            frames: int = 36, labels: list[dict] | None = None, auto: bool = True, axis: str = "y",
+            size_px: int = 600, fps: int = 12) -> list:
+    """Animate a built model and save it as GIF (plus MP4 when ffmpeg is installed).
+
+    mode:
+      turntable  camera orbits `name` once.
+      explode    `name` plus `parts` = [{"name": "pi4_lid", "move": [0, 0, 35]}, ...]: each part
+                 slides along its move vector and back; give `name` a move by listing it in parts.
+                 Each part gets its own colour; auto labels name the parts.
+      section    a cut plane sweeps through `name` along `axis` (x|y|z) and back; cut face orange.
+    labels: [{"text": "USB-C", "at": [x, y, z], "part": "pi4_base"}] in world mm at rest; a label
+    moves with its part. Boxes stay fixed in the margins, leaders follow the points and turn dashed
+    while hidden. view: iso, iso_back, iso_left, iso_below, front, back, left, right.
+    Returns a keyframe strip (4 frames) to check the motion, the file paths, and for each
+    keyframe where every label points and whether it is visible."""
+    if err := _built(name):
+        return [err]
+    if mode not in ("turntable", "explode", "section"):
+        return ["mode must be turntable, explode or section"]
+    if view in ("top", "bottom") or view not in ("iso", "iso_back", "iso_left", "iso_below", "front",
+                                                    "back", "left", "right"):
+        return ["view must be iso, iso_back, iso_left, iso_below, front, back, left or right"]
+    if axis not in ("x", "y", "z"):
+        return ["axis must be x, y or z"]
+    plist = [{"dir": str(_model_dir(name)), "move": None}]
+    for p in parts or []:
+        if not isinstance(p, dict) or "name" not in p:
+            return ['each part must be {"name": "...", "move": [x, y, z]}']
+        if err := _built(p["name"]):
+            return [err]
+        mv = p.get("move")
+        if mv is not None and len(mv) != 3:
+            return [f"move for {p['name']} must be [x, y, z]"]
+        if p["name"] == name:
+            plist[0]["move"] = mv
+        else:
+            plist.append({"dir": str(_model_dir(p["name"])), "move": mv})
+    if mode == "explode" and not any(p["move"] for p in plist):
+        return ["explode needs at least one part with a move, e.g. parts=[{\"name\": \"lid\", \"move\": [0, 0, 30]}]"]
+    for lab in labels or []:
+        if not isinstance(lab, dict) or "text" not in lab or len(lab.get("at", [])) != 3:
+            return ['each label must be {"text": "...", "at": [x, y, z], "part": "<optional model>"}']
+    args = {"mode": mode, "parts": plist, "out": str(_model_dir(name)), "view": view,
+            "frames": frames, "labels": labels, "auto": auto, "axis": axis,
+            "px": max(300, min(900, int(size_px))), "fps": max(4, min(30, int(fps)))}
+    r = _run_worker(["animate", json.dumps(args)], 600)
+    if not r.get("ok"):
+        return [f"animate failed: {r.get('error')}\n" + "\n".join(r.get("traceback_tail", []))]
+    f = r["files"]
+    lines = [f"gif: {f['gif']}"]
+    if "mp4" in f:
+        lines.append(f"mp4: {f['mp4']}")
+    elif "mp4_error" in f:
+        lines.append(f"mp4 failed: {f['mp4_error']}")
+    else:
+        lines.append("mp4: skipped (ffmpeg not found)")
+    lines.append(f"{r['frames']} frames at {r['fps']} fps, {r['size'][0]} x {r['size'][1]} px; "
+                 f"keyframe strip: {f['keyframes']}")
+    for kf in r["keyframes"]:
+        lines.append(f"  frame {kf['frame']}: {kf['caption']}")
+        for lab in kf["labels"]:
+            lines.append(f"     {lab['text']!r} at {lab['at']} {'visible' if lab['visible'] else 'HIDDEN'}")
+    return [Image(path=f["keyframes"]), "\n".join(lines)]
 
 
 @mcp.tool()

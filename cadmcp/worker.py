@@ -248,7 +248,7 @@ def tessellate_by_face(shape, tol):
     return np.array(verts, float), np.array(tris, int), np.array(fids, int)
 
 
-def rasterize(V, T, fid, d, up, scale, center, px, return_z=False):
+def rasterize(V, T, fid, d, up, scale, center, px, return_z=False, face_colors=None):
     d = np.array(d, float); d /= np.linalg.norm(d)
     f = -d
     r = np.cross(f, up); r /= np.linalg.norm(r)
@@ -299,8 +299,10 @@ def rasterize(V, T, fid, d, up, scale, center, px, return_z=False):
             edge[:, 1:] |= diff; edge[:, :-1] |= diff
     img = np.ones((px, px, 3))
     obj = ids >= 0
-    base = np.array([0.50, 0.68, 0.92])
-    img[obj] = shade[obj, None] * base
+    if face_colors is None:
+        img[obj] = shade[obj, None] * np.array([0.50, 0.68, 0.92])
+    else:  # one RGB (0..1) per face id: lets several parts or a cut face have their own colour
+        img[obj] = shade[obj, None] * np.asarray(face_colors, float)[ids[obj]]
     img[edge] = (0.08, 0.10, 0.15)
     img = (img * 255).astype(np.uint8)
     return (img, zbuf) if return_z else img
@@ -344,6 +346,20 @@ def _load(model_dir: Path):
 def cmd_perceive(mode, args):
     """describe/section/ray/fit/labels/drawing; args is a JSON object."""
     a = json.loads(args)
+    if mode == "animate":
+        import animate
+        parts = []
+        reports = {}
+        for prt in a["parts"]:
+            pd = Path(prt["dir"])
+            parts.append({"name": pd.name, "shape": _load(pd), "move": prt.get("move")})
+            if (pd / "inspect.json").exists():
+                reports[pd.name] = json.loads((pd / "inspect.json").read_text())
+        from annotate import VIEW_DIRS
+        res = animate.run(a["mode"], parts, Path(a["out"]), VIEW_DIRS[a.get("view", "iso")][0],
+                          a.get("frames", 36), a.get("labels"), a.get("auto", True), reports,
+                          a.get("axis", "y"), int(a.get("px", 600)), int(a.get("fps", 12)))
+        return {"ok": True, **res}
     if mode in ("labels", "drawing"):
         import annotate
         d = Path(a["dir"])
