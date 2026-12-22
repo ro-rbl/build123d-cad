@@ -1,7 +1,19 @@
-"""End-to-end test: launch server.py over stdio with a real MCP client and assert on replies."""
+"""End-to-end tests: launch server.py over stdio with a real MCP client and assert on replies.
+
+  python cadmcp/test_client.py               every group, 2 at a time
+  python cadmcp/test_client.py -j 3          every group, 3 at a time
+  python cadmcp/test_client.py fit import    only these groups, one after the other, full output
+
+Each group starts its own server on its own empty models folder (a temp dir, deleted afterwards)
+and builds the parts it needs, so groups can run side by side and in any order.
+"""
 import asyncio
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from mcp import Client, StdioServerParameters
@@ -69,6 +81,9 @@ LIDBLOCK = """
 result = Pos(2, 2, 1.5) * Box(26, 26, 3, align=(Align.MIN, Align.MIN, Align.MIN))  # 0.5 mm from cup walls, 0.5 above floor
 """
 
+
+PARTS = {"plate": PLATE, "notchbox": NOTCHBOX, "cup": CUP, "lidblock": LIDBLOCK, "wall1": PLATE1,
+         "cube2": CUBE2}
 failures = []
 
 
@@ -83,180 +98,235 @@ def txt(res):
     return "\n".join(getattr(c, "text", f"<{c.type}>") for c in res.content)
 
 
-async def main():
-    params = StdioServerParameters(command=sys.executable, args=[str(HERE / "server.py")],
-                                   env={"CAD_MODELS_DIR": str(HERE.parent / "cad_models_test")})
-    async with Client(params) as c:
-        tools = sorted(t.name for t in (await c.list_tools()).tools)
-        check(tools == ["animate", "build", "describe", "drawing", "fit", "get_source", "import_model", "inspect",
-                       "list_models", "ray", "render_labeled", "render_views", "section"], f"tools {tools}")
+async def need(c, *names):
+    """Build the shared parts a group relies on."""
+    for n in names:
+        await c.call_tool("build", {"name": n, "code": PARTS[n]})
 
-        r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE}))
-        print(r)
-        check("OK 'plate'" in r and "solids=1" in r, "plate builds", r)
-        check("bbox 60.0 x 40.0 x 15.0" in r, "plate bbox", r)
-        check("4x hole" in r and "D3.4" in r, "4 holes D3.4 found", r)
-        check("[-24.0, -14.0, 0.0]" in r and "[24.0, 14.0, 0.0]" in r, "hole positions on axis (+-24, +-14)", r)
-        check("4x fillet_convex" in r and "R4.0" in r, "4 convex R4 fillets", r)
 
-        r = txt(await c.call_tool("build", {"name": "bigfillet", "code": BIG_FILLET}))
-        print(r)
-        check("BUILD FAILED" in r and "Hint:" in r and "line 4" in r, "too-big fillet fails with hint + line", r)
+async def group_core(c, tdir):
+    tools = sorted(t.name for t in (await c.list_tools()).tools)
+    check(tools == ["animate", "build", "describe", "drawing", "fit", "get_source", "import_model", "inspect",
+                   "list_models", "ray", "render_labeled", "render_views", "section"], f"tools {tools}")
 
-        r = txt(await c.call_tool("build", {"name": "typo", "code": TYPO}))
-        print(r)
-        check("NameError" in r and "line 4" in r and ">>" in r, "typo reports NameError at line 4 with context", r)
+    r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE}))
+    print(r)
+    check("OK 'plate'" in r and "solids=1" in r, "plate builds", r)
+    check("bbox 60.0 x 40.0 x 15.0" in r, "plate bbox", r)
+    check("4x hole" in r and "D3.4" in r, "4 holes D3.4 found", r)
+    check("[-24.0, -14.0, 0.0]" in r and "[24.0, 14.0, 0.0]" in r, "hole positions on axis (+-24, +-14)", r)
+    check("4x fillet_convex" in r and "R4.0" in r, "4 convex R4 fillets", r)
 
-        r = txt(await c.call_tool("build", {"name": "floating", "code": FLOATING}))
-        print(r)
-        check("2 separate solids" in r, "floating body warning", r)
+    r = txt(await c.call_tool("build", {"name": "bigfillet", "code": BIG_FILLET}))
+    print(r)
+    check("BUILD FAILED" in r and "Hint:" in r and "line 4" in r, "too-big fillet fails with hint + line", r)
 
-        r = txt(await c.call_tool("build", {"name": "bracket", "code": BRACKET}))
-        print(r)
-        check("OK 'bracket'" in r and "fillet_concave" in r and "R3.0" in r, "bracket inside fillet = concave R3", r)
+    r = txt(await c.call_tool("build", {"name": "typo", "code": TYPO}))
+    print(r)
+    check("NameError" in r and "line 4" in r and ">>" in r, "typo reports NameError at line 4 with context", r)
 
-        r = txt(await c.call_tool("build", {"name": "loop", "code": LOOP, "timeout_s": 5}))
-        check("Timed out after 5s" in r, "infinite loop times out", r)
+    r = txt(await c.call_tool("build", {"name": "floating", "code": FLOATING}))
+    print(r)
+    check("2 separate solids" in r, "floating body warning", r)
 
-        r = txt(await c.call_tool("build", {"name": "../evil", "code": PLATE}))
-        check("Invalid model name" in r and "name must be" in r, "path-traversal name rejected with reason", r)
+    r = txt(await c.call_tool("build", {"name": "bracket", "code": BRACKET}))
+    print(r)
+    check("OK 'bracket'" in r and "fillet_concave" in r and "R3.0" in r, "bracket inside fillet = concave R3", r)
 
-        res = await c.call_tool("render_views", {"name": "bracket", "size_px": 400})
-        kinds = [x.type for x in res.content]
-        check("image" in kinds, f"render returns image content {kinds}", txt(res))
+    r = txt(await c.call_tool("build", {"name": "loop", "code": LOOP, "timeout_s": 5}))
+    check("Timed out after 5s" in r, "infinite loop times out", r)
 
-        r = txt(await c.call_tool("build", {"name": "notchbox", "code": NOTCHBOX}))
-        print(r)
-        check("+x: 1" in r and "y 5.0..11.0  z 6.0..10.0" in r and "notch" in r,
-              "report lists +x notch with exact bounds", r)
-        check("+z: 2" in r and "x 8.0..12.0  y 8.0..12.0" in r, "report lists through hole on +z", r)
-        check("hello from model" in r and '"notch_w": 6' in r, "print output and report dict returned", r)
+    r = txt(await c.call_tool("build", {"name": "../evil", "code": PLATE}))
+    check("Invalid model name" in r and "name must be" in r, "path-traversal name rejected with reason", r)
 
-        r = txt(await c.call_tool("describe", {"name": "never_built"}))
-        check("No built model" in r, "describe before build says so", r)
-        await c.call_tool("build", {"name": "cup", "code": CUP})
-        await c.call_tool("build", {"name": "lidblock", "code": LIDBLOCK})
-        r = txt(await c.call_tool("describe", {"name": "cup"}))
-        check('"min": 1.0' in r and "open side" in r, "describe: floor 1.0 is thinnest, top is open", r)
+    res = await c.call_tool("render_views", {"name": "bracket", "size_px": 400})
+    kinds = [x.type for x in res.content]
+    check("image" in kinds, f"render returns image content {kinds}", txt(res))
 
-        r = txt(await c.call_tool("section", {"name": "plate", "axis": "z", "at": 2.5}))
-        check('"hole_count": 4' in r, "section through plate shows 4 holes", r)
+    r = txt(await c.call_tool("build", {"name": "notchbox", "code": NOTCHBOX}))
+    print(r)
+    check("+x: 1" in r and "y 5.0..11.0  z 6.0..10.0" in r and "notch" in r,
+          "report lists +x notch with exact bounds", r)
+    check("+z: 2" in r and "x 8.0..12.0  y 8.0..12.0" in r, "report lists through hole on +z", r)
+    check("hello from model" in r and '"notch_w": 6' in r, "print output and report dict returned", r)
 
-        r = txt(await c.call_tool("ray", {"name": "cup", "origin": [15, 15, 20], "direction": [0, 0, -1]}))
-        check(json.loads(r).get("material") == [[19.0, 20.0, 1.0]], "ray down the cup hits the 1 mm floor at 19..20", r)
+    r = txt(await c.call_tool("inspect", {"name": "plate"}))
+    check("4x hole" in r, "inspect returns cached report", r)
+    r = txt(await c.call_tool("list_models", {}))
+    print(r)
+    check("plate: built" in r and "typo: not built" in r, "list_models statuses", r)
 
-        r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock"}))
-        print(r)
-        check('"interference_mm3": 0.0' in r and '"min_gap": 0.5' in r, "fit: no interference, gap 0.5", r)
-        fj = json.loads(r)
-        check(fj["min_gap"] == 0.5 and fj["travel"] == {k: 0.5 for k in ["-z", "+x", "-x", "+y", "-y"]},
-              "fit: exactly 0.5 mm travel in -z and +-x, +-y", r)
-        r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock", "move_b": [0.6, 0, 0]}))
-        check('"interference_mm3": 0.0' not in r, "fit: moved 0.6 into wall reports interference", r)
-        r = txt(await c.call_tool("build", {"name": "cup", "code": TYPO}))
-        check("last good build is kept" in r, "failed rebuild says last good build is kept", r)
-        await c.call_tool("build", {"name": "cup", "code": TYPO})
-        r = txt(await c.call_tool("get_source", {"name": "cup"}))
-        check(r.strip() == CUP.strip(), "after two failed rebuilds model.py is still the good source", r)
-        r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock"}))
-        check('"min_gap": 0.5' in r, "kept build still usable after failed rebuild", r)
-        await c.call_tool("build", {"name": "cup", "code": CUP})
 
-        await c.call_tool("build", {"name": "wall1", "code": PLATE1})
-        await c.call_tool("build", {"name": "cube2", "code": CUBE2})
-        r = txt(await c.call_tool("fit", {"a": "wall1", "b": "cube2", "directions": ["+x", "-x"]}))
-        fj = json.loads(r)
-        check(fj["travel"]["+x"] == 3.0 and fj["travel"]["-x"] == "> 10.0",
-              "fit: travel stops at a thin wall (no tunnelling), free the other way", r)
+async def group_perceive(c, tdir):
+    await need(c, "plate", "cup")
+    r = txt(await c.call_tool("describe", {"name": "never_built"}))
+    check("No built model" in r, "describe before build says so", r)
+    r = txt(await c.call_tool("describe", {"name": "cup"}))
+    check('"min": 1.0' in r and "open side" in r, "describe: floor 1.0 is thinnest, top is open", r)
 
-        # ---- import_model
-        tdir = HERE.parent / "cad_models_test"
-        pdir = tdir / "plate"
-        r = txt(await c.call_tool("import_model", {"name": "imp_step", "path": str(pdir / "model.step")}))
-        print(r)
-        check("bbox 60.0 x 40.0 x 15.0" in r and "4x hole" in r and "D3.4" in r,
-              "STEP import keeps exact size and 4 D3.4 holes", r)
-        r = txt(await c.call_tool("import_model", {"name": "imp_stl", "path": str(pdir / "model.stl")}))
-        print(r)
-        check("solids=1" in r and "valid=True" in r and "bbox 60.0 x 40.0 x 15.0" in r,
-              "STL import sews into one valid solid, same size", r)
-        r = txt(await c.call_tool("import_model", {"name": "imp_moved", "path": str(pdir / "model.step"),
-                                                    "rotate": [0, 0, 90], "move": [100, 0, 0]}))
-        check("bbox 40.0 x 60.0 x 15.0" in r and "min [80.0, -30.0, -2.5]" in r,
-              "import rotate 90 about Z then move +100 x", r)
-        r = txt(await c.call_tool("import_model", {"name": "imp_url", "path": "https://example.com/x.step"}))
-        check("not a URL" in r, "URL is refused", r)
-        fake = tdir / "fake.step"
-        fake.write_text("print('hi')\n")
-        r = txt(await c.call_tool("import_model", {"name": "imp_fake", "path": str(fake)}))
-        check("Refused fake.step" in r and "ISO-10303-21" in r, "non-STEP bytes with .step name refused", r)
-        r = txt(await c.call_tool("import_model", {"name": "plate", "path": str(pdir / "model.step")}))
-        check("was not made by import_model" in r, "import will not overwrite a hand-built model", r)
-        r = txt(await c.call_tool("build", {"name": "uses_import",
-                                             "code": "result = load_model('imp_step') - Box(10, 10, 100)"}))
-        check("OK 'uses_import'" in r and "solids=1" in r, "load_model() makes an imported part usable in a build", r)
-        r = txt(await c.call_tool("fit", {"a": "imp_stl", "b": "imp_moved", "directions": ["-x"], "limit": 60}))
-        fj = json.loads(r)
-        check(fj["min_gap"] == 50.0 and fj["travel"]["-x"] == 50.0,
-              "fit works on a sewn STL solid: 50 mm gap, 50 mm travel to contact", r)
+    r = txt(await c.call_tool("section", {"name": "plate", "axis": "z", "at": 2.5}))
+    check('"hole_count": 4' in r, "section through plate shows 4 holes", r)
 
-        # ---- labels and drawings
-        res = await c.call_tool("render_labeled", {"name": "plate", "labels": [
-            {"text": "top of boss", "at": [0, 0, 12.5]}, {"text": "under the plate", "at": [0, 0, -10]}]})
-        r = txt(res)
-        print(r)
-        check("image" in [x.type for x in res.content], "render_labeled returns an image", r)
-        check("'4x hole D3.4 x 5'" in r and "(visible)" in r, "auto label for the 4 holes, visible", r)
-        check("'top of boss' -> [[0.0, 0.0, 12.5]]  (visible)" in r, "own label on a visible point", r)
-        check("'under the plate' -> [[0.0, 0.0, -10.0]]  (HIDDEN" in r, "own label on a hidden point flagged", r)
-        r = txt(await c.call_tool("render_labeled", {"name": "plate", "labels": [{"text": "no point"}]}))
-        check("must be" in r, "malformed label refused", r)
-        res = await c.call_tool("drawing", {"name": "notchbox", "title": "test box"})
-        r = txt(res)
-        print(r)
-        check("image" in [x.type for x in res.content], "drawing returns an image", r)
-        check("front: overall x 40.0 x z 10.0" in r and "top: overall x 40.0 x y 20.0" in r
-              and "right: overall y 20.0 x z 10.0" in r, "drawing overall dims per view", r)
-        check("top: 1x D4" in r and "right: opening 6 x 4" in r, "hole callout and +x notch size", r)
-        nd = tdir / "notchbox"
-        svg = (nd / "drawing.svg").read_text()
-        check(svg.startswith("<svg") and "test box" in svg and (nd / "drawing.pdf").stat().st_size > 1000,
-              "SVG (with title) and PDF written", svg[:200])
-        r = txt(await c.call_tool("drawing", {"name": "notchbox", "views": ["side"]}))
-        check("views must be" in r, "unknown view refused", r)
+    r = txt(await c.call_tool("ray", {"name": "cup", "origin": [15, 15, 20], "direction": [0, 0, -1]}))
+    check(json.loads(r).get("material") == [[19.0, 20.0, 1.0]], "ray down the cup hits the 1 mm floor at 19..20", r)
 
-        # ---- animations
-        res = await c.call_tool("animate", {"name": "cup", "mode": "explode", "frames": 12,
-                                            "parts": [{"name": "lidblock", "move": [0, 0, 20]}],
-                                            "labels": [{"text": "lid top", "at": [15, 15, 4.5], "part": "lidblock"}]})
-        r = txt(res)
-        print(r)
-        check("image" in [x.type for x in res.content] and "anim_explode.gif" in r, "explode makes a GIF + keyframes", r)
-        check("'lid top' at [15.0, 15.0, 24.5] visible" in r, "label rides with the moved part (+20 z at 100%)", r)
-        gif = tdir / "cup" / "anim_explode.gif"
-        from PIL import Image as PImage
-        with PImage.open(gif) as g:  # Pillow merges identical held frames, so check total play time
-            total = 0
-            for k in range(getattr(g, "n_frames", 1)):
-                g.seek(k)
-                total += g.info.get("duration", 0)
-            # GIF stores frame times in 1/100 s, so 83 ms becomes 80 ms
-            check(total == 12 * (int(1000 / 12) // 10 * 10), f"GIF plays 12 frames' worth ({total} ms)")
-        r = txt(await c.call_tool("animate", {"name": "cup", "mode": "section", "axis": "x", "frames": 8, "auto": False}))
-        check("cut at x =" in r and "anim_section.gif" in r, "section sweep runs", r)
-        r = txt(await c.call_tool("animate", {"name": "cup", "mode": "explode"}))
-        check("needs at least one part with a move" in r, "explode without a move refused", r)
-        r = txt(await c.call_tool("animate", {"name": "cup", "view": "top"}))
-        check("view must be" in r, "top view refused for animation", r)
 
-        r = txt(await c.call_tool("inspect", {"name": "plate"}))
-        check("4x hole" in r, "inspect returns cached report", r)
-        r = txt(await c.call_tool("list_models", {}))
-        print(r)
-        check("plate: built" in r and "typo: not built" in r, "list_models statuses", r)
+async def group_fit(c, tdir):
+    await need(c, "cup", "lidblock", "wall1", "cube2")
+    r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock"}))
+    print(r)
+    check('"interference_mm3": 0.0' in r and '"min_gap": 0.5' in r, "fit: no interference, gap 0.5", r)
+    fj = json.loads(r)
+    check(fj["min_gap"] == 0.5 and fj["travel"] == {k: 0.5 for k in ["-z", "+x", "-x", "+y", "-y"]},
+          "fit: exactly 0.5 mm travel in -z and +-x, +-y", r)
+    r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock", "move_b": [0.6, 0, 0]}))
+    check('"interference_mm3": 0.0' not in r, "fit: moved 0.6 into wall reports interference", r)
+    r = txt(await c.call_tool("build", {"name": "cup", "code": TYPO}))
+    check("last good build is kept" in r, "failed rebuild says last good build is kept", r)
+    await c.call_tool("build", {"name": "cup", "code": TYPO})
+    r = txt(await c.call_tool("get_source", {"name": "cup"}))
+    check(r.strip() == CUP.strip(), "after two failed rebuilds model.py is still the good source", r)
+    r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock"}))
+    check('"min_gap": 0.5' in r, "kept build still usable after failed rebuild", r)
+    await c.call_tool("build", {"name": "cup", "code": CUP})
 
+    r = txt(await c.call_tool("fit", {"a": "wall1", "b": "cube2", "directions": ["+x", "-x"]}))
+    fj = json.loads(r)
+    check(fj["travel"]["+x"] == 3.0 and fj["travel"]["-x"] == "> 10.0",
+          "fit: travel stops at a thin wall (no tunnelling), free the other way", r)
+
+
+async def group_import(c, tdir):
+    await need(c, "plate")
+    pdir = tdir / "plate"
+    r = txt(await c.call_tool("import_model", {"name": "imp_step", "path": str(pdir / "model.step")}))
+    print(r)
+    check("bbox 60.0 x 40.0 x 15.0" in r and "4x hole" in r and "D3.4" in r,
+          "STEP import keeps exact size and 4 D3.4 holes", r)
+    r = txt(await c.call_tool("import_model", {"name": "imp_stl", "path": str(pdir / "model.stl")}))
+    print(r)
+    check("solids=1" in r and "valid=True" in r and "bbox 60.0 x 40.0 x 15.0" in r,
+          "STL import sews into one valid solid, same size", r)
+    r = txt(await c.call_tool("import_model", {"name": "imp_moved", "path": str(pdir / "model.step"),
+                                                "rotate": [0, 0, 90], "move": [100, 0, 0]}))
+    check("bbox 40.0 x 60.0 x 15.0" in r and "min [80.0, -30.0, -2.5]" in r,
+          "import rotate 90 about Z then move +100 x", r)
+    r = txt(await c.call_tool("import_model", {"name": "imp_url", "path": "https://example.com/x.step"}))
+    check("not a URL" in r, "URL is refused", r)
+    fake = tdir / "fake.step"
+    fake.write_text("print('hi')\n")
+    r = txt(await c.call_tool("import_model", {"name": "imp_fake", "path": str(fake)}))
+    check("Refused fake.step" in r and "ISO-10303-21" in r, "non-STEP bytes with .step name refused", r)
+    r = txt(await c.call_tool("import_model", {"name": "plate", "path": str(pdir / "model.step")}))
+    check("was not made by import_model" in r, "import will not overwrite a hand-built model", r)
+    r = txt(await c.call_tool("build", {"name": "uses_import",
+                                         "code": "result = load_model('imp_step') - Box(10, 10, 100)"}))
+    check("OK 'uses_import'" in r and "solids=1" in r, "load_model() makes an imported part usable in a build", r)
+    r = txt(await c.call_tool("fit", {"a": "imp_stl", "b": "imp_moved", "directions": ["-x"], "limit": 60}))
+    fj = json.loads(r)
+    check(fj["min_gap"] == 50.0 and fj["travel"]["-x"] == 50.0,
+          "fit works on a sewn STL solid: 50 mm gap, 50 mm travel to contact", r)
+
+
+async def group_annotate(c, tdir):
+    await need(c, "plate", "notchbox")
+    res = await c.call_tool("render_labeled", {"name": "plate", "labels": [
+        {"text": "top of boss", "at": [0, 0, 12.5]}, {"text": "under the plate", "at": [0, 0, -10]}]})
+    r = txt(res)
+    print(r)
+    check("image" in [x.type for x in res.content], "render_labeled returns an image", r)
+    check("'4x hole D3.4 x 5'" in r and "(visible)" in r, "auto label for the 4 holes, visible", r)
+    check("'top of boss' -> [[0.0, 0.0, 12.5]]  (visible)" in r, "own label on a visible point", r)
+    check("'under the plate' -> [[0.0, 0.0, -10.0]]  (HIDDEN" in r, "own label on a hidden point flagged", r)
+    r = txt(await c.call_tool("render_labeled", {"name": "plate", "labels": [{"text": "no point"}]}))
+    check("must be" in r, "malformed label refused", r)
+    res = await c.call_tool("drawing", {"name": "notchbox", "title": "test box"})
+    r = txt(res)
+    print(r)
+    check("image" in [x.type for x in res.content], "drawing returns an image", r)
+    check("front: overall x 40.0 x z 10.0" in r and "top: overall x 40.0 x y 20.0" in r
+          and "right: overall y 20.0 x z 10.0" in r, "drawing overall dims per view", r)
+    check("top: 1x D4" in r and "right: opening 6 x 4" in r, "hole callout and +x notch size", r)
+    nd = tdir / "notchbox"
+    svg = (nd / "drawing.svg").read_text()
+    check(svg.startswith("<svg") and "test box" in svg and (nd / "drawing.pdf").stat().st_size > 1000,
+          "SVG (with title) and PDF written", svg[:200])
+    r = txt(await c.call_tool("drawing", {"name": "notchbox", "views": ["side"]}))
+    check("views must be" in r, "unknown view refused", r)
+
+
+async def group_animate(c, tdir):
+    await need(c, "cup", "lidblock")
+    res = await c.call_tool("animate", {"name": "cup", "mode": "explode", "frames": 12,
+                                        "parts": [{"name": "lidblock", "move": [0, 0, 20]}],
+                                        "labels": [{"text": "lid top", "at": [15, 15, 4.5], "part": "lidblock"}]})
+    r = txt(res)
+    print(r)
+    check("image" in [x.type for x in res.content] and "anim_explode.gif" in r, "explode makes a GIF + keyframes", r)
+    check("'lid top' at [15.0, 15.0, 24.5] visible" in r, "label rides with the moved part (+20 z at 100%)", r)
+    gif = tdir / "cup" / "anim_explode.gif"
+    from PIL import Image as PImage
+    with PImage.open(gif) as g:  # Pillow merges identical held frames, so check total play time
+        total = 0
+        for k in range(getattr(g, "n_frames", 1)):
+            g.seek(k)
+            total += g.info.get("duration", 0)
+        # GIF stores frame times in 1/100 s, so 83 ms becomes 80 ms
+        check(total == 12 * (int(1000 / 12) // 10 * 10), f"GIF plays 12 frames' worth ({total} ms)")
+    r = txt(await c.call_tool("animate", {"name": "cup", "mode": "section", "axis": "x", "frames": 8, "auto": False}))
+    check("cut at x =" in r and "anim_section.gif" in r, "section sweep runs", r)
+    r = txt(await c.call_tool("animate", {"name": "cup", "mode": "explode"}))
+    check("needs at least one part with a move" in r, "explode without a move refused", r)
+    r = txt(await c.call_tool("animate", {"name": "cup", "view": "top"}))
+    check("view must be" in r, "top view refused for animation", r)
+
+
+GROUPS = {k[len("group_"):]: v for k, v in list(globals().items()) if k.startswith("group_")}
+
+
+async def run_group(name):
+    tdir = Path(tempfile.mkdtemp(prefix=f"cadtest-{name}-"))
+    try:
+        params = StdioServerParameters(command=sys.executable, args=[str(HERE / "server.py")],
+                                       env={"CAD_MODELS_DIR": str(tdir)})
+        async with Client(params) as c:
+            await GROUPS[name](c, tdir)
+    finally:
+        shutil.rmtree(tdir, ignore_errors=True)
+
+
+def run_all(jobs):
+    """Every group in its own process. A group that crashes counts as a failure."""
+    def one(g):
+        return g, subprocess.run([sys.executable, __file__, g], capture_output=True, text=True, check=False)
+    n = 0
+    with ThreadPoolExecutor(jobs) as ex:
+        for g, p in ex.map(one, GROUPS):
+            print(f"==== {g}")
+            lines = p.stdout.splitlines()
+            for i, line in enumerate(lines):
+                if line.startswith(("PASS ", "FAIL ")):
+                    print(line)
+                    n += line.startswith("PASS ")
+                    if line.startswith("FAIL "):
+                        failures.append(f"{g}: {line[5:]}")
+                        print("\n".join(lines[i + 1:i + 8]))
+            if p.returncode and not any(f.startswith(g + ":") for f in failures):
+                failures.append(f"{g}: crashed")
+                print("\n".join((p.stdout + p.stderr).splitlines()[-15:]))
+    print(f"\n{n} checks passed")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    jobs = int(args[args.index("-j") + 1]) if "-j" in args else 2
+    chosen = [a for a in args if a in GROUPS]
+    if unknown := [a for a in args if a not in GROUPS and a != "-j" and not a.isdigit()]:
+        sys.exit(f"unknown group {unknown}; use {list(GROUPS)}")
+    if chosen:
+        for g in chosen:
+            asyncio.run(run_group(g))
+    else:
+        run_all(jobs)
     print(f"\n{'ALL PASSED' if not failures else 'FAILURES: ' + str(failures)}")
     sys.exit(1 if failures else 0)
-
-
-asyncio.run(main())
