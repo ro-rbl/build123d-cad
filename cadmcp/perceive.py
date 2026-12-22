@@ -3,8 +3,7 @@
 describe(shape)            -> structured summary: envelope, openings per side, wall thickness
 section(shape, axis, at)   -> 2D loops of a planar cut, in world coordinates
 ray(shape, origin, dir)    -> material intervals along a ray
-gap(a, b), overlap(a, b)   -> min distance, intersection volume
-fit(a, b, ...)             -> seated interference + free travel along each axis direction
+fit(a, b, ...)             -> shared volume, smallest gap, free travel along each axis (see motion.py)
 
 All lengths in mm. Everything returns plain JSON-able data.
 """
@@ -218,58 +217,22 @@ def wall_thickness(shape, samples_per_face=1, max_faces=400, thin=1.2, budget_s=
 
 
 # ------------------------------------------------------------------ pairs
-def gap(a, b):
-    return round(a.distance_to(b), 4)
-
-
-def overlap(a, b):
-    try:
-        return round((a & b).volume, 4)
-    except Exception as e:  # noqa: BLE001 - surface, never hide: caller sees the error text
-        raise RuntimeError(f"boolean intersection failed: {e}") from e
-
-
-def travel(a, b, direction, limit=10.0, tol=0.0005, min_step=0.01, max_iter=2000):
-    """How far b can move along `direction` before it overlaps a.
-
-    Conservative advancement: each step is the current minimum distance between the parts
-    (never less than min_step), so b cannot jump through a wall of any thickness >= min_step.
-    The first overlapping step is refined by bisection to `tol`. None = free beyond `limit`."""
-    d = Vector(*direction).normalized()
-    at = lambda t: Pos(*_vt(d * t)) * b  # noqa: E731
-    if overlap(a, b) > 1e-4:
-        return 0.0
-    t = 0.0
-    for _ in range(max_iter):
-        step = max(gap(a, at(t)), min_step)
-        nt = t + step
-        if nt > limit:
-            nt = limit
-        if overlap(a, at(nt)) > 1e-4:
-            lo, hi = t, nt
-            while hi - lo > tol:
-                mid = (lo + hi) / 2
-                if overlap(a, at(mid)) > 1e-4:
-                    hi = mid
-                else:
-                    lo = mid
-            return round(lo, 3)  # last free position
-        if nt >= limit:
-            return None
-        t = nt
-    raise RuntimeError("travel did not converge")
-
-
 def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0):
-    """Seated check for b on a: interference, minimum gap, and free travel per direction."""
-    v = overlap(a, b)
-    if v > 1e-4:  # already interfering: no travel to measure, skip the costly per-direction booleans
-        return {"interference_mm3": v, "min_gap": 0.0,
+    """Seated check for b on a: shared volume, smallest gap and where it is, free travel per direction."""
+    import motion
+    common = a & b
+    v = float(common.volume)
+    if v > 1e-4:  # already colliding: say where, there is no travel to measure
+        bb = common.bounding_box()
+        return {"interference_mm3": round(v, 4), "min_gap": 0.0,
+                "overlap_box": {"min": r3(bb.min), "max": r3(bb.max)},
                 "travel": {name: 0.0 for name in directions},
                 "note": "parts already overlap when seated; travel is 0 in every direction"}
-    out = {"interference_mm3": v, "min_gap": gap(a, b), "travel": {}}
+    pa, pb = motion.Part(a), motion.Part(b)
+    g, p, q = motion.min_gap(pa, pb)
+    out = {"interference_mm3": round(v, 4), "min_gap": g, "gap_at": [p, q], "travel": {}}
     for name in directions:
-        t = travel(a, b, DIRS[name], limit)
+        t = motion.travel(pa, pb, DIRS[name], limit, base=v)
         out["travel"][name] = t if t is not None else f"> {limit}"
     return out
 

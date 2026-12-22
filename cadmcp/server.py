@@ -177,8 +177,9 @@ def ray(name: str, origin: list[float], direction: list[float]) -> str:
 def fit(a: str, b: str, move_b: list[float] | None = None,
         directions: list[str] | None = None, limit: float = 10.0) -> str:
     """Fit check of part b against part a, both in their built (world) positions, b optionally
-    moved by move_b. Returns interference volume, minimum gap, and how far b can travel along
-    each direction ('+x','-x','+y','-y','+z','-z'; default -z, +-x, +-y) before touching a."""
+    moved by move_b. Returns the volume they share (and the box it is in, if they collide), the
+    smallest gap with the two closest points, and how far b can travel along each direction
+    ('+x','-x','+y','-y','+z','-z'; default -z, +-x, +-y) before it hits a."""
     for n in (a, b):
         if err := _built(n):
             return err

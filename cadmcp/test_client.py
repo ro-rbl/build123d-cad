@@ -19,6 +19,7 @@ from pathlib import Path
 from mcp import Client, StdioServerParameters
 
 HERE = Path(__file__).resolve().parent
+LOCAL = ("motion",)  # groups in test_geometry.py: no server, shapes are measured in this process
 PLATE = """
 L, W, T = 60, 40, 5
 with BuildPart() as part:
@@ -181,6 +182,17 @@ async def group_fit(c, tdir):
           "fit: exactly 0.5 mm travel in -z and +-x, +-y", r)
     r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock", "move_b": [0.6, 0, 0]}))
     check('"interference_mm3": 0.0' not in r, "fit: moved 0.6 into wall reports interference", r)
+    fj = json.loads(r)
+    check(fj.get("overlap_box") == {"min": [28.5, 2.0, 1.5], "max": [28.6, 28.0, 4.5]},
+          "fit: a collision says exactly where the parts overlap", r)
+    r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock"}))
+    p, q = json.loads(r).get("gap_at") or ([0, 0, 0], [0, 0, 0])
+    check(abs(sum((x - y) ** 2 for x, y in zip(p, q)) ** 0.5 - 0.5) < 1e-6,
+          "fit: names the two closest points, 0.5 apart", r)
+    r = txt(await c.call_tool("fit", {"a": "cup", "b": "lidblock", "move_b": [0, 0, -0.5]}))
+    fj = json.loads(r)
+    check(fj["min_gap"] == 0.0 and fj["travel"] == {"-z": 0.0, "+x": 0.5, "-x": 0.5, "+y": 0.5, "-y": 0.5},
+          "fit: a part resting on another is still measured in every direction", r)
     r = txt(await c.call_tool("build", {"name": "cup", "code": TYPO}))
     check("last good build is kept" in r, "failed rebuild says last good build is kept", r)
     await c.call_tool("build", {"name": "cup", "code": TYPO})
@@ -282,9 +294,14 @@ async def group_animate(c, tdir):
 
 
 GROUPS = {k[len("group_"):]: v for k, v in list(globals().items()) if k.startswith("group_")}
+GROUPS |= dict.fromkeys(LOCAL)
 
 
 async def run_group(name):
+    if name in LOCAL:
+        import test_geometry
+        getattr(test_geometry, name)(check)
+        return
     tdir = Path(tempfile.mkdtemp(prefix=f"cadtest-{name}-"))
     try:
         params = StdioServerParameters(command=sys.executable, args=[str(HERE / "server.py")],
