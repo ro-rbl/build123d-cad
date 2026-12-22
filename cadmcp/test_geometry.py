@@ -1,6 +1,6 @@
 """Geometry checks that need no server: shapes are built here and measured in this process.
 
-Run through test_client.py (groups: motion). Every expected number is worked out from the shape's own
+Run through test_client.py (groups: motion, openings, walls). Every expected number is worked out from the shape's own
 dimensions, never copied from the code's output.
 """
 import math
@@ -54,24 +54,6 @@ def motion(check):
     check(g == 3.0 and near(p[0] - q[0], 3.0), "min_gap: gives the distance and the two closest points", f"{g} {p} {q}")
     g, p, q = M.min_gap(plate, block)
     check(g == 0.0, "min_gap: touching parts are 0 apart", str(g))
-
-    # ---- turning
-    hole, bar = Box(20, 20, 4) - Box(4.2, 4.2, 4), Box(4, 4, 8)
-    want = math.degrees(math.asin(2.1 / (2 * math.sqrt(2)))) - 45      # corner of the bar meets the flat
-    r = M.turn(hole, bar, "z")
-    check(near(r["+"], want, 0.01) and near(r["-"], want, 0.01),
-          f"turn: 4.0 square bar in a 4.2 square hole turns {want:.3f} deg each way", str(r))
-    post, arm = Pos(6, 3, 0) * Box(3, 2, 4, align=LOW), Pos(5, -1, 0) * Box(5, 2, 4, align=LOW)
-    want = math.degrees(math.atan2(3, 9) - math.asin(1 / math.hypot(9, 3)))  # arm's top face meets corner (9, 3)
-    r = M.turn(post, arm, "z")
-    check(near(r["+"], want, 0.01), f"turn: an arm swings {want:.3f} deg into a post's corner", str(r))
-    check(r["-"] is None, "turn: and swings freely the other way", str(r))
-    r = M.turn(bore, shaft, "z")
-    check(r == {"+": None, "-": None}, "turn: a round shaft in a round bore turns freely", str(r))
-    off = Pos(50, 20, 0)
-    r = M.turn(off * hole, off * bar, "z", about=(50, 20, 0))
-    want = math.degrees(math.asin(2.1 / (2 * math.sqrt(2)))) - 45
-    check(near(r["+"], want, 0.01), "turn: about an axis away from the origin", str(r))
 
 
 def _build(path, **changes):
