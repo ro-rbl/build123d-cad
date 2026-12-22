@@ -19,7 +19,7 @@ from pathlib import Path
 from mcp import Client, StdioServerParameters
 
 HERE = Path(__file__).resolve().parent
-LOCAL = ("motion",)  # groups in test_geometry.py: no server, shapes are measured in this process
+LOCAL = ("motion", "openings")  # groups in test_geometry.py: no server, shapes are measured in this process
 PLATE = """
 L, W, T = 60, 40, 5
 with BuildPart() as part:
@@ -83,7 +83,12 @@ result = Pos(2, 2, 1.5) * Box(26, 26, 3, align=(Align.MIN, Align.MIN, Align.MIN)
 """
 
 
-PARTS = {"plate": PLATE, "notchbox": NOTCHBOX, "cup": CUP, "lidblock": LIDBLOCK, "wall1": PLATE1,
+COG = """
+result = Cylinder(13, 4) - Cylinder(2, 4)
+for i in range(24):
+    result -= Rot(0, 0, 15 * i) * Pos(12.5, 0, 0) * Box(3, 1.5, 4)
+"""
+PARTS = {"cog": COG, "plate": PLATE, "notchbox": NOTCHBOX, "cup": CUP, "lidblock": LIDBLOCK, "wall1": PLATE1,
          "cube2": CUBE2}
 failures = []
 
@@ -179,6 +184,20 @@ async def group_perceive(c, tdir):
 
     r = txt(await c.call_tool("ray", {"name": "cup", "origin": [15, 15, 20], "direction": [0, 0, -1]}))
     check(json.loads(r).get("material") == [[19.0, 20.0, 1.0]], "ray down the cup hits the 1 mm floor at 19..20", r)
+
+
+async def group_repeats(c, tdir):
+    """24 equal gaps around a rim are one thing to an agent, not 24 lines or 7 labels."""
+    r = txt(await c.call_tool("build", {"name": "cog", "code": COG}))
+    side = r[r.index("  +z:"):r.index("  -z:")]
+    check("+z: 25 at" in side and side.count("notch (open to edge)") == 8 and "+16 more like these" in side,
+          "report: 24 tooth gaps are 8 lines and a count", side)
+    check(side.count("hole (closed)") == 1, "report: the bore is still listed on its own", side)
+    r = txt(await c.call_tool("render_labeled", {"name": "cog"}))
+    check(r.count("notch") == 1 and "24x +z notch" in r, "labels: one label for 24 equal gaps", r)
+    r = txt(await c.call_tool("drawing", {"name": "cog", "views": ["top"]}))
+    svg = (tdir / "cog" / "drawing.svg").read_text()
+    check(svg.count("24x") == 1 and "1x D4" in svg, "drawing: one callout for 24 equal gaps, one for the bore", r)
 
 
 async def group_fit(c, tdir):

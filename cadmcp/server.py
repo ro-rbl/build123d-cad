@@ -138,11 +138,21 @@ def _fmt_openings(ob) -> list:
         return []
     out = ["openings through each bounding-box side (exact, world mm):"]
     for side, v in ob.items():
-        rc = f"  (rounded corners R{v['rounded_corners_r']})" if v.get("rounded_corners_r") else ""
-        out.append(f"  {side}: {v['count']} at {v['probe_plane']}{rc}")
-        for o in v["openings"]:
+        out.append(f"  {side}: {v['count']} at {v['probe_plane']}")
+        shown, more = [], {}
+        for o in v["openings"]:  # a gear's 24 tooth gaps: show 8, count the rest
+            alike = [k for k in more if k[0] == o["kind"] and abs(k[1] - o["area"]) <= max(0.02, 0.003 * k[1])]
+            key = alike[0] if alike else (o["kind"], o["area"])
+            more[key] = more.get(key, 0) + 1
+            if more[key] <= 8:
+                shown.append((key, o))
+        for n, (key, o) in enumerate(shown):
             b = "  ".join(f"{k} {lo}..{hi}" for k, (lo, hi) in o["bounds"].items())
             out.append(f"     {o['kind']:<20} {b}   size {o['size'][0]} x {o['size'][1]}")
+            if more[key] > 8 and not any(k == key for k, _ in shown[n + 1:]):
+                out.append(f"       +{more[key] - 8} more like these ({key[1]} mm2 each; describe lists them all)")
+        if v.get("unsure"):
+            out.append(f"     NOTE: {v['unsure']}; check this side with section")
     return out
 
 

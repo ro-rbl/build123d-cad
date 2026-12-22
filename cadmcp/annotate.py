@@ -40,6 +40,42 @@ def camera(d, up):
 
 
 # ------------------------------------------------------------------ auto labels
+def alike(openings, hole_d=()):
+    """Group openings of one side that are the same shape: same kind, same area. Copies turned around a
+    rim have different bounding boxes, so those are named by their area. Round holes are left out: they
+    are labelled from the cylinder list."""
+    groups = []
+    for o in openings:
+        w, h = o["size"]
+        if abs(w - h) < 0.05 and round(w, 2) in hole_d:
+            continue
+        for g in groups:
+            if g["full_kind"] == o["kind"] and abs(g["area"] - o["area"]) <= max(0.02, 0.003 * g["area"]):
+                g["items"].append(o)
+                break
+        else:
+            groups.append({"full_kind": o["kind"], "kind": o["kind"].split()[0], "area": o["area"], "items": [o]})
+    for g in groups:
+        sizes = {tuple(o["size"]) for o in g["items"]}
+        w, h = g["items"][0]["size"]
+        g["size"] = f"{w:g} x {h:g}" if len(sizes) == 1 else f"{g['area']:g} mm2"
+    return groups
+
+
+def _once(labels):
+    """One label per gap. A slot cut right through shows on two opposite sides, and one that runs out of an
+    edge shows on that side as well: keep the group with the most members."""
+    kept = [o for o in labels if o["kind"] != "opening"]
+    found = [o for o in labels if o["kind"] == "opening"]
+    for o in sorted(found, key=lambda o: -len(o["points"])):
+        seen = [b for k in kept if k["kind"] == "opening" and (k["axis_of"] != o["axis_of"] or k["bounds"] is not o["bounds"])
+                for b in k["bounds"]]
+        inside = lambda p: any(all(b[a][0] - 0.3 <= p["xyz".index(a)] <= b[a][1] + 0.3 for a in b) for b in seen)  # noqa: E731,B023
+        if not all(inside(p) for p in o["points"]):
+            kept.append(o)
+    return [o for o in labels if any(o is k for k in kept)]
+
+
 def auto_labels(report, max_labels=12):
     """Anchors from the build report: hole/boss groups, openings, thinnest wall."""
     out = []
@@ -53,20 +89,15 @@ def auto_labels(report, max_labels=12):
                     "kind": word})
     hole_d = {round(f["diameter"], 2) for f in report.get("cylindrical_features", []) if f["type"] == "hole"}
     for side, v in (report.get("openings_by_side") or {}).items():
-        for o in v["openings"]:
-            if o["kind"] == "open side":
-                continue
-            w0, h0 = o["size"]
-            if abs(w0 - h0) < 0.05 and round(w0, 2) in hole_d:
-                continue  # a round hole, already labelled from the cylinder list
-            plane_axis, plane_at = v["probe_plane"].split(" = ")
-            p = {plane_axis: float(plane_at)}
-            for k, (lo, hi) in o["bounds"].items():
-                p[k] = (lo + hi) / 2
-            w, h = o["size"]
-            kind = "notch" if o["kind"].startswith("notch") else "hole"
-            out.append({"text": f"{side} {kind} {w:g} x {h:g}", "points": [[p["x"], p["y"], p["z"]]],
-                        "kind": "opening"})
+        plane_axis, plane_at = v["probe_plane"].split(" = ")
+        for g in alike([o for o in v["openings"] if o["kind"] != "open side"], hole_d):
+            pts = []
+            for o in g["items"]:
+                p = {plane_axis: float(plane_at)} | {k: (lo + hi) / 2 for k, (lo, hi) in o["bounds"].items()}
+                pts.append([p["x"], p["y"], p["z"]])
+            out.append({"text": f"{side} {g['kind']} {g['size']}", "points": pts, "kind": "opening",
+                        "axis_of": plane_axis, "bounds": [o["bounds"] for o in g["items"]]})
+    out = _once(out)
     wm = report.get("wall_min") or {}
     if wm.get("t") is not None and wm["t"] < 1.2:
         out.append({"text": f"thinnest wall {wm['t']:g}", "points": [wm["at"]], "kind": "wall"})
@@ -307,21 +338,14 @@ def drawing(shape, out_dir: Path, report, views=("front", "top", "right"), title
             hole_d = {round(f["diameter"], 2) for f in report.get("cylindrical_features", [])
                       if f["type"] == "hole" and abs(f["axis"][3 - ia - ib]) > 0.99}
             ob = (report.get("openings_by_side") or {}).get(side)
-            groups, outside = {}, []
-            for o in (ob or {}).get("openings", []):
-                if o["kind"] == "open side":
-                    continue
-                w0, h0 = o["size"]
-                if abs(w0 - h0) < 0.05 and round(w0, 2) in hole_d:
-                    continue  # a round hole: already called out as "n x D"
-                groups.setdefault(f"{w0:g} x {h0:g}", []).append(o)
-            for txt, os_ in groups.items():
-                rects = []
+            outside = []
+            for g in alike([o for o in (ob or {}).get("openings", []) if o["kind"] != "open side"], hole_d):
+                txt, os_, rects = g["size"], g["items"], []
                 for o in os_:
                     ra = dict(o["bounds"])
                     (u0, u1), (v0, v1) = ra["xyz"[ia]], ra["xyz"[ib]]
                     rects.append((u0, u1, v0, v1))
-                    dims.append({"view": n, "opening": txt, "bounds": o["bounds"]})
+                    dims.append({"view": n, "opening": f"{o['size'][0]:g} x {o['size'][1]:g}", "bounds": o["bounds"]})
                 u0, u1, v0, v1 = rects[0]
                 fs_in = next((f for f in (2.2, 1.8, 1.5)
                               if len(txt) * f * 0.55 < (u1 - u0) - 0.6 and (v1 - v0) > f * 1.3), None)

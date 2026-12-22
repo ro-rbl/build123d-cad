@@ -9,7 +9,7 @@ All lengths in mm. Everything returns plain JSON-able data.
 """
 import math
 
-from build123d import Axis, Face, Plane, Pos, Rectangle, Vector
+from build123d import Axis, Face, Plane, Pos, Rectangle, Vector, Wire
 
 def _vt(v):
     return (v.X, v.Y, v.Z)
@@ -85,11 +85,53 @@ def section(shape, axis="z", at=0.0, max_loops=40):
 
 
 # ------------------------------------------------------------------ openings
+def _hull(points):
+    """Convex outline of 2D points, counter-clockwise, corners only."""
+    pts = sorted({(round(float(u), 7), round(float(v), 7)) for u, v in points})
+
+    def half(ps):
+        h = []
+        for p in ps:
+            while len(h) > 1 and (h[-1][0] - h[-2][0]) * (p[1] - h[-2][1]) - \
+                    (h[-1][1] - h[-2][1]) * (p[0] - h[-2][0]) <= 1e-9:
+                h.pop()
+            h.append(p)
+        return h[:-1]
+    return half(pts) + half(pts[::-1])
+
+
+def _trace(edge, tol=0.01):
+    """Points along an edge, close enough that straight lines between them stay within `tol` of it."""
+    if edge.geom_type.name == "LINE":
+        return [edge.position_at(0), edge.position_at(1)]
+
+    def between(a, pa, b, pb, depth):
+        m = (a + b) / 2
+        pm = edge.position_at(m)
+        if depth > 3 and (pm - (pa + pb) / 2).length < tol or depth > 9:
+            return [pb]
+        return between(a, pa, m, pm, depth + 1) + between(m, pm, b, pb, depth + 1)
+    first, last = edge.position_at(0), edge.position_at(1)
+    straight = max((edge.position_at(k / 4) - (first + (last - first) * (k / 4))).length for k in (1, 2, 3)) < tol
+    return [first, last] if straight else [first] + between(0.0, first, 1.0, last, 0)
+
+
+def _on_outline(p, hull, tol=1e-3):
+    """Is a 2D point on the boundary of a convex outline?"""
+    for (ax, ay), (bx, by) in zip(hull, hull[1:] + hull[:1]):
+        dx, dy = bx - ax, by - ay
+        t = max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / (dx * dx + dy * dy)))
+        if math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy) < tol:
+            return True
+    return False
+
+
 def openings(shape, probe=0.25, min_area=0.5):
     """Openings through each of the 6 bounding-box sides.
 
-    Cut the part with a plane `probe` mm inside each side; every gap in that cut, inside the
-    side's own outline, is an opening (a hole, a notch, or an open face such as a tray top).
+    Cut the part with a plane `probe` mm inside each side. Whatever the convex outline of that cut
+    spans but the material does not fill is an opening: a hole, a notch reaching the edge, or an open
+    side such as a tray top. The outline is the part's own (round, hexagonal, ...), not a rectangle.
     """
     bb = shape.bounding_box()
     lo, hi = [bb.min.X, bb.min.Y, bb.min.Z], [bb.max.X, bb.max.Y, bb.max.Z]
@@ -98,49 +140,38 @@ def openings(shape, probe=0.25, min_area=0.5):
         axis = "xyz"[[abs(c) for c in d].index(1)]
         i = AXES[axis]
         at = hi[i] - probe if d[i] > 0 else lo[i] + probe
-        rect, _ = _plane_rect(shape, axis, at, margin=0.0)
-        mat = _faces(shape & rect)
-        if not mat:
-            continue
-        # the side's outline = material at the outermost slice of the part's footprint:
-        # take the convex region spanned by material on this plane (its bbox), minus material
-        env_lo = [min(_vt(f.bounding_box().min)[k] for f in mat) for k in range(3)]
-        env_hi = [max(_vt(f.bounding_box().max)[k] for f in mat) for k in range(3)]
+        mat = _faces(shape & _plane_rect(shape, axis, at, margin=0.0)[0])
         keep = [k for k in range(3) if k != i]
-        pl = _plane(axis, at)
-        w, h = env_hi[keep[0]] - env_lo[keep[0]], env_hi[keep[1]] - env_lo[keep[1]]
-        if w <= 0 or h <= 0:
+        flat = lambda v: (_vt(v)[keep[0]], _vt(v)[keep[1]])  # noqa: E731,B023 - used at once
+        hull = _hull(flat(p) for f in mat for e in f.outer_wire().edges() for p in _trace(e))
+        if len(hull) < 3:
             continue
-        env = pl * Pos((env_hi[keep[0]] + env_lo[keep[0]]) / 2,
-                       (env_hi[keep[1]] + env_lo[keep[1]]) / 2, 0) * Rectangle(w, h)
-        gaps = env
-        for f in mat:
-            gaps = gaps - f
-        items, corners = [], set()
-        for g in _faces(gaps):
+        corners = []
+        for u, v in hull:
+            p = [at, at, at]
+            p[keep[0]], p[keep[1]] = u, v
+            corners.append(tuple(p))
+        outline = Face(Wire.make_polygon(corners, close=True))
+        gaps = _faces(outline - mat)
+        items = []
+        for g in gaps:
             if g.area < min_area:
                 continue
             box, size = _box_desc(g.bounding_box(), axis)
-            gb = g.bounding_box()
-            touch = {k for k in keep
-                     if abs(_vt(gb.min)[k] - env_lo[k]) < 1e-3 or abs(_vt(gb.max)[k] - env_hi[k]) < 1e-3}
-            # a rounded outer corner leaves a (1 - pi/4) r^2 sliver touching two envelope edges
-            if len(touch) == 2 and abs(size[0] - size[1]) < 1e-2 and \
-                    abs(g.area - (1 - math.pi / 4) * size[0] ** 2) < 0.05 * size[0] ** 2:
-                corners.add(round(size[0], 2))
-                continue
-            edge = touch
-            kind = "notch (open to edge)" if edge else "hole (closed)"
-            if g.area > 0.5 * w * h:
+            if g.area > 0.5 * outline.area:
                 kind = "open side"
+            elif any(_on_outline(flat(e.position_at(0.5)), hull) for e in g.outer_wire().edges()):
+                kind = "notch (open to edge)"
+            else:
+                kind = "hole (closed)"
             items.append({"kind": kind, "bounds": box, "size": size, "area": round(g.area, 2)})
         items.sort(key=lambda o: tuple(v[0] for v in o["bounds"].values()))
-        if items:
-            out[name] = {"probe_plane": f"{axis} = {round(at, 3)}", "count": len(items),
-                         "openings": items}
-        if corners:
-            out.setdefault(name, {"probe_plane": f"{axis} = {round(at, 3)}", "count": 0,
-                                  "openings": []})["rounded_corners_r"] = sorted(corners)
+        # material + gaps must fill the outline (curved rims stick out of it by a sliver)
+        missing = outline.area - sum(f.area for f in mat) - sum(g.area for g in gaps)
+        if items or missing > 0.01 * outline.area:
+            out[name] = {"probe_plane": f"{axis} = {round(at, 3)}", "count": len(items), "openings": items}
+        if missing > 0.01 * outline.area:
+            out[name]["unsure"] = f"{missing:.1f} mm2 of this side could not be classified"
     return out
 
 

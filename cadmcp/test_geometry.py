@@ -72,3 +72,68 @@ def motion(check):
     r = M.turn(off * hole, off * bar, "z", about=(50, 20, 0))
     want = math.degrees(math.asin(2.1 / (2 * math.sqrt(2)))) - 45
     check(near(r["+"], want, 0.01), "turn: about an axis away from the origin", str(r))
+
+
+def _build(path, **changes):
+    """Run a model source from models/ in this process, with some top-level constants changed."""
+    import re
+    from pathlib import Path
+    src = (Path(__file__).resolve().parent.parent / "models" / path).read_text()
+    for k, v in changes.items():
+        src, n = re.subn(rf"(?m)^{k} = [^#\n]*", f"{k} = {v!r} ", src)
+        assert n == 1, f"{k} not found once in {path}"
+    ns = {}
+    exec("from build123d import *", ns)
+    exec(src, ns)
+    return ns["result"]
+
+
+def _spans(side):
+    """[(kind word, first axis range, second axis range)] of one side's openings, in report order."""
+    return [(o["kind"].split()[0], *map(tuple, o["bounds"].values())) for o in (side or {}).get("openings", [])]
+
+
+def openings(check):
+    from build123d import RegularPolygon
+    from perceive import openings as find
+
+    # ---- outlines that are not rectangles have no notches at their corners
+    for label, shape in {"hex bar": extrude(RegularPolygon(5, 6), 10), "disc": Cylinder(13, 4),
+                         "triangle": extrude(RegularPolygon(8, 3), 6), "turned square": Rot(0, 0, 30) * Box(20, 20, 5)}.items():
+        got = {k: _spans(v) for k, v in find(shape).items() if v["count"]}
+        check(got == {}, f"openings: a plain {label} has none", str(got))
+    ring = Cylinder(13, 4) - Cylinder(2, 4)
+    got = _spans(find(ring).get("+z"))
+    check(got == [("hole", (-2.0, 2.0), (-2.0, 2.0))], "openings: a disc with a bore has just the bore", str(got))
+
+    # ---- real notches in a round outline are still found, all of them
+    slotted = Cylinder(13, 4)
+    for i in range(8):
+        slotted -= Rot(0, 0, 45 * i) * Pos(12, 0, 0) * Box(4, 2, 4)
+    side = find(slotted)["+z"]
+    check(side["count"] == 8 and {o["kind"] for o in side["openings"]} == {"notch (open to edge)"},
+          "openings: 8 slots in a disc's rim are 8 notches", str(_spans(side)))
+    check(len({o["area"] for o in side["openings"]}) == 1, "openings: and all 8 have the same area",
+          str([o["area"] for o in side["openings"]]))
+    first = [o for o in side["openings"] if o["bounds"]["y"] == [-1.0, 1.0] and o["bounds"]["x"][0] == 10.0]
+    check(len(first) == 1 and near(first[0]["bounds"]["x"][1], math.sqrt(13 ** 2 - 1), 0.01),
+          "openings: a slot reaches from its floor to the rim", str(_spans(side)))
+
+    # ---- what was right before stays exactly as it was: the Pi 4 enclosure
+    base, lid = find(_build("pi4_base.py")), find(_build("pi4_lid.py"))
+    z = (5.0, 8.0)
+    check(_spans(base["+x"]) == [("notch", (1.5, 16.5), z), ("notch", (19.5, 34.5), z), ("notch", (37.25, 54.25), z)],
+          "openings: Pi base, the 3 USB/Ethernet notches", str(_spans(base["+x"])))
+    check(_spans(base["-x"]) == [("notch", (20.0, 36.0), (3.0, 8.0))], "openings: Pi base, the microSD notch", str(base["-x"]))
+    check(_spans(base["-y"]) == [("notch", (5.7, 16.7), z), ("notch", (20.5, 31.5), z), ("notch", (34.0, 45.0), z),
+                                 ("notch", (49.5, 58.5), z)], "openings: Pi base, the 4 front notches", str(_spans(base["-y"])))
+    # open through the notches at x = -2.3, x = 87.3 and y = -2.3; the wall at +y has none, so there it ends at the
+    # lip's inner face: board 56 + outer offset 2.3 - lip 0.85 = 57.45 (v0.5 said 58.3: a phantom corner)
+    check(_spans(base["+z"]) == [("open", (-2.3, 87.3), (-2.3, 57.45))] and not base.get("-z", {}).get("count"),
+          "openings: Pi base, open top and closed floor", str(_spans(base["+z"])))
+    top = _spans(lid["+z"])
+    vents = [("hole", (16.25 + 4 * i, 18.25 + 4 * i), (21.5, 43.5)) for i in range(7)]
+    screws = [("hole", (x - 1.45, x + 1.45), (y - 1.45, y + 1.45)) for x in (3.5, 61.5) for y in (3.5, 52.5)]
+    check(sorted(top) == sorted(vents + screws), "openings: Pi lid, 7 vents and 4 screw holes", str(top))
+    check([len(_spans(lid.get(k))) for k in ("+x", "-x", "-y", "+y", "-z")] == [3, 0, 4, 0, 1],
+          "openings: Pi lid, the other sides", str({k: _spans(v) for k, v in lid.items()}))
