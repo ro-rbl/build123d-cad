@@ -20,7 +20,7 @@ from pathlib import Path
 from mcp import Client, StdioServerParameters
 
 HERE = Path(__file__).resolve().parent
-LOCAL = ("motion", "turning", "openings", "walls")  # groups in test_geometry.py: no server, shapes are measured in this process
+LOCAL = ("motion", "turning", "openings", "walls", "holes", "requirements", "printing")  # groups in test_geometry.py: no server, shapes are measured in this process
 PLATE = """
 L, W, T = 60, 40, 5
 with BuildPart() as part:
@@ -115,8 +115,8 @@ async def need(c, *names):
 
 async def group_core(c, tdir):
     tools = sorted(t.name for t in (await c.list_tools()).tools)
-    check(tools == ["animate", "build", "describe", "drawing", "fit", "get_source", "import_model", "inspect",
-                   "list_models", "ray", "render_labeled", "render_views", "section"], f"tools {tools}")
+    check(tools == ["animate", "build", "check", "describe", "drawing", "fit", "get_source", "import_model", "inspect",
+                   "list_models", "printability", "ray", "render_labeled", "render_views", "section"], f"tools {tools}")
 
     r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE}))
     print(r)
@@ -125,6 +125,17 @@ async def group_core(c, tdir):
     check("4x hole" in r and "D3.4" in r, "4 holes D3.4 found", r)
     check("[-24.0, -14.0, 0.0]" in r and "[24.0, 14.0, 0.0]" in r, "hole positions on axis (+-24, +-14)", r)
     check("4x fillet_convex" in r and "R4.0" in r, "4 convex R4 fillets", r)
+
+    r = txt(await c.call_tool("build", {"name": "sunk", "code": """
+with BuildPart() as p:
+    Box(40, 20, 6)
+    with Locations((-10, 0, 3)):
+        CounterSinkHole(radius=1.7, counter_sink_radius=3.35, counter_sink_angle=90)
+    with Locations((10, 0, 3)):
+        Hole(2, depth=4)
+result = p.part"""}))
+    check("D3.4 len 4.35 through, countersink D6.7 x 90.0 deg" in r and "D4.0 len 4.0 blind" in r,
+          "report: through, blind and countersunk holes", r)
 
     r = txt(await c.call_tool("build", {"name": "bigfillet", "code": BIG_FILLET}))
     print(r)
@@ -219,6 +230,7 @@ async def group_report(c, tdir):
     f = tdir / "tube" / "inspect.json"
     now = json.loads(f.read_text())
     old = {k: v for k, v in now.items() if k not in ("checks", "sharp_edges")}
+    old["cylindrical_features"] = [{k: v for k, v in x.items() if k != "through"} for x in now["cylindrical_features"]]
     old["wall_min"] = {"t": 5.0, "at": [9.6, 0.0, -2.5], "partial": False, "probed": 2, "of": 2}
     old["openings_by_side"] = {"+z": {"probe_plane": "z = 2.25", "count": 1, "openings": [
         {"kind": "notch (open to edge)", "bounds": {"x": [-10.0, 0.0], "y": [-10.0, 0.0]}, "size": [10.0, 10.0], "area": 21.5}]}}
@@ -227,10 +239,57 @@ async def group_report(c, tdir):
     check("older version" in r and "rebuild" in r.lower(), "inspect: warns that an old report's checks were weaker", r)
     r = txt(await c.call_tool("render_labeled", {"name": "tube"}))
     check("notch" not in r and "thinnest wall 0.5" in r, "labels: use today's checks, not an old report's", r)
+    r = txt(await c.call_tool("check", {"name": "tube", "rules": {"wall": 0.5, "holes": [{"d": 19, "through": True}]}}))
+    check(r.startswith("all 2 requirements met"), "check: works on a part whose report is from an older version", r)
     check(json.loads(f.read_text()) == old, "labels: leave the saved report as it was", "")
     r = txt(await c.call_tool("build", {"name": "tube", "code": "result = Cylinder(10, 5) - Cylinder(9.5, 5)"}))
     r = txt(await c.call_tool("inspect", {"name": "tube"}))
     check("older version" not in r and "thinnest wall: 0.5 mm" in r, "inspect: no warning after a rebuild", r)
+
+
+async def group_check(c, tdir):
+    """Requirements: stated once, measured now, measured again on every rebuild. (The rules themselves are tested
+    in test_geometry.py.)"""
+    await need(c, "plate", "cup", "lidblock")
+
+    async def run(name, rules=None):
+        return txt(await c.call_tool("check", {"name": name} | ({"rules": rules} if rules is not None else {})))
+
+    r = await run("plate")
+    check("no saved requirements" in r, "check: without rules there must be saved ones", r)
+    r = await run("plate", {"colour": "red"})
+    check("unknown rule colour" in r and "holes" in r and not (tdir / "plate" / "rules.json").exists(),
+          "check: an unknown rule lists the known ones and saves nothing", r)
+    r = await run("plate", {"size": [60, 40, 15], "wall": 4.3, "holes": [{"d": 3.4, "count": 4, "through": True}]})
+    check(r.startswith("all 6 requirements met") and "FAIL" not in r, "check: a part that meets everything", r)
+    r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE.replace("L, W, T = 60, 40, 5", "L, W, T = 60, 40, 4")}))
+    check("requirements: 4 of 6 met" in r and "FAIL  size z: 14.0, wanted 15" in r and "FAIL  thinnest wall: 4.0" in r,
+          "build: a change that breaks saved requirements says which", r)
+    r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE}))
+    check("requirements: all 6 met" in r, "build: and when they are met again", r)
+    r = await run("lidblock", {"solids": 1, "fits": [{"with": "cup", "gap": 0.5, "travel": {"-z": 0.5}}]})
+    check(r.startswith("all 4 requirements met"), "check: fit against another part", r)
+    r = await run("lidblock")
+    check(r.startswith("all 4 requirements met"), "check: saved requirements run again without repeating them", r)
+
+
+async def group_print(c, tdir):
+    """The printability tool's reply. (The geometry behind it is tested in test_geometry.py.)"""
+    await c.call_tool("build", {"name": "shelf", "code":
+        "result = Box(5, 20, 30, align=(Align.MIN,)*3) + Pos(5, 0, 25) * Box(15, 20, 5, align=(Align.MIN,)*3)"})
+    r = txt(await c.call_tool("printability", {"name": "shelf"}))
+    check(r.startswith("needs supports with +z up") and "reaches 15.0 mm" in r and "25.0 mm above the bed" in r,
+          "print: says what needs support and where", r)
+    check("least support first: " in r and "+z up: 300 mm2" in r, "print: compares the six ways up", r)
+    r = txt(await c.call_tool("printability", {"name": "shelf", "up": "-z"}))
+    check(r.startswith("prints without supports with -z up"), "print: fine the other way up", r)
+    r = txt(await c.call_tool("printability", {"name": "shelf", "up": "north"}))
+    check("up must be" in r, "print: unknown direction refused", r)
+    r = txt(await c.call_tool("build", {"name": "fin", "code": "result = Box(20, 0.5, 10)"}))
+    r = txt(await c.call_tool("printability", {"name": "fin"}))
+    check("0.5 mm" in r and "1.2 lines" in r, "print: warns about walls under two lines of the nozzle", r)
+    r = txt(await c.call_tool("printability", {"name": "fin", "nozzle": 0.2}))
+    check("lines" not in r, "print: which depends on the nozzle", r)
 
 
 async def group_fit(c, tdir):

@@ -68,8 +68,10 @@ def _run_worker(args: list[str], timeout: int) -> dict:
         r = json.loads(p.stdout)
     except ValueError:  # it died before it could answer
         how = signal.Signals(-p.returncode).name if p.returncode < 0 else f"exit code {p.returncode}"
-        r = {"ok": False, "error": f"The CAD process crashed ({how}). Usually the CAD engine failed on a hard "
-             "boolean, fillet or import: undo or simplify the last step you added.",
+        why = {"SIGKILL": "The system stopped it, usually because memory ran out: close other programs or simplify the model.",
+               "SIGTERM": "Something outside stopped it. Try again.", "SIGINT": "Something outside stopped it. Try again."}.get(
+            how, "Usually the CAD engine failed on a hard boolean, fillet or import: undo or simplify the last step you added.")
+        r = {"ok": False, "error": f"The CAD process crashed ({how}). {why}",
              "stderr_tail": p.stderr.strip().splitlines()[-8:]}
     if said := _engine_errors(p.stderr):
         r["engine_messages"] = said
@@ -112,10 +114,20 @@ def _fmt_report(name: str, r: dict) -> str:
         out.append("cylindrical features:")
         for f in feats:
             size = f"D{f['diameter']} len {f['length']}" if "diameter" in f else f"R{f['radius']}"
-            more = " ..." if f["count"] > len(f["at"]) else ""
-            out.append(f"  {f['count']}x {f['type']:<15} {size:<18} axis {f['axis']}  at {f['at']}{more}")
+            if "through" in f and f["type"] == "hole":
+                size += " through" if f["through"] else " blind"
+            if c := f.get("counterbore"):
+                size += f", counterbore D{c['diameter']} x {c['depth']} deep"
+            if c := f.get("countersink"):
+                size += f", countersink D{c['diameter']} x {c['angle']} deg"
+            more = f" (+{f['count'] - 6} more)" if f["count"] > 6 else ""
+            out.append(f"  {f['count']}x {f['type']:<15} {size:<18} axis {f['axis']}  at {f['at'][:6]}{more}")
     out.extend(_fmt_openings(r.get("openings_by_side")))
     out.extend(_fmt_walls(r))
+    if q := r.get("requirements"):
+        out.append(f"requirements: {'all ' + str(q['of']) if q['met'] == q['of'] else str(q['met']) + ' of ' + str(q['of'])} met"
+                   + (f" ({q['fits']} fit rule{'s' if q['fits'] > 1 else ''} not run; call check)" if q["fits"] else ""))
+        out.extend(f"  {x}" for x in q["failed"])
     if r.get("model_report"):
         out.append("model report: " + json.dumps(r["model_report"]))
     if r.get("model_output"):
@@ -213,6 +225,70 @@ def ray(name: str, origin: list[float], direction: list[float]) -> str:
     if err := _built(name):
         return err
     return _perceive("ray", {"dir": str(_model_dir(name)), "origin": origin, "direction": direction})
+
+
+@mcp.tool()
+def check(name: str, rules: dict | None = None) -> str:
+    """Check a built model against its requirements, and keep them: every later build of this model measures
+    them again and reports what fails. State them once, right after the first build. Call without `rules` to run
+    the saved ones, including fits.
+
+    A number means equal within "tol" (default 0.02); [low, high] is a range, null = open. All lengths in mm.
+      "valid": true, "solids": 1, "volume": [null, 20000]
+      "size": [90, [null, 60], null]    x, y, z extent;  "min" / "max": lowest / highest x, y, z
+      "wall": 0.8                       no wall thinner;  "sharp_edges": 0   at most this many
+      "holes": [{"d": 3.4, "count": 4, "through": true, "at": [[24, 14], ...]}]   also depth, axis "x|y|z",
+               counterbore, countersink (their diameters); "at" = position across the hole's axis
+      "shafts": [{"d": 6, "count": 4, "height": 4, "at": [...]}]
+      "screws": [{"size": "M3", "count": 4, "use": "clearance"}]   or "tapped" (metal), "plastic" (self-cutting)
+      "openings": [{"side": "+x", "size": [15, 3], "count": 2, "at": [[9, 6.5], ...]}]   "at" = centres
+      "report": {"backlash_mm": 0.12}   numbers the model publishes in its own `report`
+      "print": {"up": "-z"}             prints that way up without supports; also max_overhang, max_bridge, nozzle
+      "fits": [{"with": "base", "gap": 0.3, "travel": {"-z": 0.3}}]   this part against another; also move, rotate,
+               about, overlap, turn {"axis": "z", "total": [0.3, 0.8]} (degrees, both ways together)"""
+    if err := _built(name):
+        return err
+    if rules is None and not (_model_dir(name) / "rules.json").exists():
+        return f"'{name}' has no saved requirements yet: call check with rules."
+    r = _run_worker(["check", json.dumps({"dir": str(_model_dir(name)), "rules": rules})], 300)
+    if not r.get("ok"):
+        return f"check failed: {r.get('error')}"
+    head = "all {of} requirements met" if r["met"] == r["of"] else "{met} of {of} requirements met"
+    return "\n".join([head.format(**r), *sorted(r["lines"], key=lambda x: x[:4] == "PASS")])
+
+
+@mcp.tool()
+def printability(name: str, up: str = "+z", max_overhang: float = 45.0, max_bridge: float = 10.0,
+                 nozzle: float = 0.4) -> str:
+    """Will it 3D-print (FDM) without supports, standing with `up` ('+z', '-z', '+x', ...) pointing up?
+
+    Lists every area steeper than max_overhang degrees from vertical: bridges (held on both sides, fine up to
+    max_bridge mm), overhangs (held on one side, with how far they reach out) and parts that start in mid-air,
+    each with its size, height above the bed and position. Also the area lying on the bed, walls under two lines
+    of the nozzle, and the support each of the six ways up would need, best first."""
+    if err := _built(name):
+        return err
+    if up not in ("+x", "-x", "+y", "-y", "+z", "-z"):
+        return "up must be one of +x -x +y -y +z -z"
+    r = _run_worker(["print", json.dumps({"dir": str(_model_dir(name)), "up": up, "max_overhang": max_overhang,
+                                          "max_bridge": max_bridge, "nozzle": nozzle})], 180)
+    if not r.get("ok"):
+        return f"printability failed: {r.get('error')}"
+    out = [f"{'needs supports' if r['needs_support'] else 'prints without supports'} with {up} up "
+           f"(overhang limit {max_overhang:g} deg, bridge limit {max_bridge:g} mm)"]
+    for x in r["regions"][:12]:
+        out.append(f"  {'NEEDS SUPPORT' if x['needs_support'] else 'fine'}: {x['words']}")
+    if len(r["regions"]) > 12:
+        out.append(f"  +{len(r['regions']) - 12} more")
+    out.append(f"on the bed: {r['bed_contact_mm2']} mm2")
+    out.extend(f"NOTE: {n}" for n in r["notes"])
+    t = (r.get("wall") or {}).get("t")
+    if t is not None and t < 2 * nozzle:
+        out.append(f"NOTE: the thinnest wall, {t} mm at {r['wall']['at']}, is {t / nozzle:.1f} lines of a {nozzle:g} mm nozzle"
+                   + (": the slicer may leave it out" if t < nozzle else ""))
+    out.append("least support first: " + "; ".join(
+        f"{b['up']} up: {b['support_mm2']:g} mm2 (bed {b['bed_contact_mm2']:g} mm2, {b['height_mm']:g} mm tall)" for b in r["best"]))
+    return "\n".join(out)
 
 
 @mcp.tool()

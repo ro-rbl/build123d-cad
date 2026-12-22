@@ -199,3 +199,271 @@ def walls(check):
     # ---- the report's thin list names each thin place once
     r = find(rib)
     check(len(r["thin"]) == 1 and r["thin"][0]["t"] == r["min"], "walls: one entry for the rib, not one per sample", str(r["thin"]))
+
+
+def holes(check):
+    from build123d import BuildPart, CounterBoreHole, CounterSinkHole, Hole, Locations, Plane, split
+    from build123d import Keep
+    from build123d.topology.shape_core import SkipClean
+    from features import cylinders
+
+    def find(shape, kind="hole"):
+        return [f for f in cylinders(shape) if f["type"] == kind]
+
+    with BuildPart() as p:
+        Box(80, 40, 10)
+        with Locations((-30, 0, 5)):
+            Hole(2.5)
+        with Locations((-15, 0, 5)):
+            Hole(2, depth=6)
+        with Locations((5, 0, 5)):
+            CounterBoreHole(radius=1.7, counter_bore_radius=3.25, counter_bore_depth=3)
+        with Locations((25, 0, 5)):
+            CounterSinkHole(radius=1.7, counter_sink_radius=3.35, counter_sink_angle=90)
+    got = {f["diameter"]: f for f in find(p.part)}
+    check(got[5.0]["through"] is True and got[4.0]["through"] is False and got[4.0]["length"] == 6.0,
+          "holes: through and blind are told apart", str(got))
+    plain = [f for f in find(p.part) if f["diameter"] == 3.4]
+    bored = [f for f in plain if f.get("counterbore")]
+    sunk = [f for f in plain if f.get("countersink")]
+    check(len(bored) == 1 and bored[0]["counterbore"] == {"diameter": 6.5, "depth": 3.0} and bored[0]["through"],
+          "holes: a counterbore belongs to its hole", str(plain))
+    check(len(sunk) == 1 and sunk[0]["countersink"] == {"diameter": 6.7, "angle": 90.0} and sunk[0]["through"],
+          "holes: a countersink belongs to its hole", str(plain))
+    check(not [f for f in find(p.part) if f["diameter"] == 6.5], "holes: and the counterbore is not listed as a second hole",
+          str(find(p.part)))
+
+    # a STEP from another program: every cylinder arrives as two halves
+    half = Box(20, 20, 6) - Cylinder(3, 6)
+    with SkipClean():
+        two = split(half, Plane.XZ, keep=Keep.BOTH)
+        parts = two.solids() if hasattr(two, "solids") else two
+        joined = parts[0].fuse(parts[1])
+    n = sum(f.geom_type.name == "CYLINDER" for f in joined.faces())
+    got = find(joined)
+    check(n == 2 and len(got) == 1 and got[0]["diameter"] == 6.0 and got[0]["count"] == 1 and got[0]["through"],
+          "holes: one hole made of two half cylinders is one hole", f"{n} faces, {cylinders(joined)}")
+
+    ring = Box(30, 30, 8) - Pos(0, 0, 3) * (Cylinder(8, 2) - Cylinder(5, 2))
+    got = cylinders(ring)
+    check([(f["type"], f["diameter"], f["through"]) for f in got] == [("boss/shaft", 10.0, False), ("hole", 16.0, False)],
+          "holes: a ring-shaped groove is not a through hole", str(got))
+    many = Box(100, 20, 4)
+    for i in range(9):
+        many -= Pos(-40 + 10 * i, 0, 0) * Cylinder(1.5, 4)
+    got = find(many)
+    check(len(got) == 1 and got[0]["count"] == 9 and len(got[0]["at"]) == 9, "holes: every position is kept, not six", str(got))
+    round_corner = _build("pi4_base.py")
+    got = {(f["type"], f.get("diameter", f.get("radius"))): f["count"] for f in cylinders(round_corner)}
+    check(got == {("boss/shaft", 6.0): 4, ("hole", 2.2): 4, ("fillet_concave", 4.45): 4, ("fillet_concave", 3.3): 4,
+                  ("fillet_convex", 5.3): 4}, "holes: Pi base, same list as before", str(got))
+    check(not find(round_corner)[0]["through"] and find(_build("pi4_lid.py"))[0]["through"],
+          "holes: Pi pilot holes are blind, lid screw holes go through", "")
+
+
+def requirements(check):
+    import perceive
+    import rules
+    import worker
+
+    def facts(shape, **published):
+        return worker.inspect_shape(shape) | perceive.checks(shape) | {"model_report": published}
+
+    def run(wanted, report, shape=None, load=None):
+        met, of, lines = rules.run(wanted, report, shape, load)
+        return met, of, "\n".join(lines)
+
+    plate = Box(60, 40, 5) + Pos(0, 0, 7.5) * Cylinder(8, 10)
+    for x in (-24, 24):
+        for y in (-14, 14):
+            plate -= Pos(x, y, 0) * Cylinder(1.7, 5)
+    box = Box(40, 20, 10, align=LOW) - Pos(38, 5, 6) * Box(4, 6, 4, align=LOW)
+    p, b = facts(plate), facts(box, notch_w=6, name="box")
+
+    # the thinnest wall is from a hole's edge to the side of the plate: 30 - 24 - 1.7
+    good = {"valid": True, "solids": 1, "size": [60, 40, 15], "max": [None, None, 12.5], "volume": [13000, 14000], "wall": 4.3,
+            "sharp_edges": 0, "shafts": [{"d": 16, "count": 1, "height": 10}], "screws": [{"size": "M3", "count": 4}],
+            "holes": [{"d": 3.4, "count": 4, "through": True, "at": [[24, 14], [-24, 14], [24, -14], [-24, -14]]}]}
+    met, of, text = run(good, p)
+    check((met, of) == (15, 15), "rules: a part that meets all 15", text)
+    met, of, text = run({"size": [60, 41, 15], "wall": 6, "screws": [{"size": "M4", "count": 4}],
+                         "holes": [{"d": 3.4, "count": 5}, {"d": 3.4, "at": [[20, 14]]}, {"d": 5}]}, p)
+    check((met, of) == (2, 8), "rules: counts what fails", text)
+    for label, line in {"says what was wanted and what it is": "FAIL  size y: 40.0, wanted 41",
+                        "a thin wall says where": "FAIL  thinnest wall: 4.3 at [",
+                        "a misplaced hole says how far off": "none at [20, 14], the nearest is 4.0 mm away at [24.0, 14.0]",
+                        "a missing hole lists the ones there are": "FAIL  holes D5: 0 (this part has D3.4 x4), wanted at least 1",
+                        "a screw rule gives the diameter it needs": "FAIL  M4 clearance holes (4.3 to 4.8 mm): 0"}.items():
+        check(line in text, f"rules: {label}", text)
+    met, of, text = run({"tol": 0.5, "size": [60.4, None, None]}, p)
+    check((met, of) == (1, 1), "rules: tol widens what counts as equal", text)
+
+    met, of, text = run({"report": {"notch_w": 6, "name": "box"}, "openings": [{"side": "+x", "size": [6, 4], "count": 1, "at": [[8, 8]]}]}, b)
+    check((met, of) == (4, 4), "rules: the model's own numbers, and openings", text)
+    met, of, text = run({"report": {"notch_w": 7, "missing": 1}, "openings": [{"side": "+y"}, {"side": "+x", "at": [[9, 8]]}]}, b)
+    check((met, of) == (1, 5) and "publishes no such number" in text and "1.0 mm away" in text, "rules: and when those are wrong", text)
+
+    cup = Box(30, 30, 10, align=LOW) - Pos(1.5, 1.5, 1) * Box(27, 27, 10, align=LOW)
+    lid = Pos(2, 2, 1.5) * Box(26, 26, 3, align=LOW)
+    load = {"cup": cup}.get
+    met, of, text = run({"fits": [{"with": "cup", "gap": 0.5, "travel": {"-z": 0.5, "+x": [0.4, 0.6]}}]}, facts(lid), lid, load)
+    check((met, of) == (4, 4), "rules: fit against another part", text)
+    met, of, text = run({"fits": [{"with": "cup", "move": [0.6, 0, 0]}, {"with": "saucer"}]}, facts(lid), lid, load)
+    check(met == 0 and "overlap: 7.8 mm3" in text and "no built model 'saucer'" in text, "rules: a collision and a missing partner fail", text)
+
+    met, of, text = run({"print": {"up": "+z"}}, p, plate)
+    check((met, of) == (1, 1), "rules: printable without supports, boss up", text)
+    met, of, text = run({"print": {"up": "-z"}}, p, plate)
+    check(met == 0 and "overhang" in text and "least with +z up" in text, "rules: and not boss down, with the reason", text)
+
+    unsure = p | {"wall_min": p["wall_min"] | {"partial": True, "probed": 5, "of": 90}}
+    met, of, text = run({"wall": 1}, unsure)
+    check(met == 0 and "only 5 of 90 faces" in text, "rules: a wall that was not fully checked does not pass", text)
+    for label, wrong in {"unknown rule": {"colour": 1}, "unknown key": {"holes": [{"dia": 3}]}, "needs 'd'": {"holes": [{"count": 3}]},
+                         "no clearance diameter": {"screws": [{"size": "M3.7"}]}, "must be an object": {}}.items():
+        try:
+            rules.validate(wrong)
+            got = "accepted"
+        except ValueError as e:
+            got = str(e)
+        check(label in got, f"rules: refused with a reason ({label})", got)
+
+
+def printing(check):
+    from build123d import Plane, Polygon, Sphere, chamfer
+    from printing import printability as look
+
+    def one(label, shape, kind, up="+z", tol=0.02, **want):
+        r = look(shape, up)
+        found = [x for x in r["regions"] if x["kind"] == kind]
+        ok = len(found) == 1 and all(near(found[0][k], v, 0.35 if k == "angle" else tol * abs(v) + 0.05) for k, v in want.items())
+        check(ok, f"printing: {label}", str(r["regions"]))
+        return r
+
+    r = look(Box(10, 10, 10))
+    check(r["needs_support"] is False and r["regions"] == [] and near(r["bed_contact_mm2"], 100), "printing: a cube just prints", str(r))
+
+    legs = lambda gap: Pos(0, 0, 11.5) * Box(gap + 10, 20, 3) + Pos(-gap / 2 - 2.5, 0, 5) * Box(5, 20, 10) \
+        + Pos(gap / 2 + 2.5, 0, 5) * Box(5, 20, 10)  # noqa: E731
+    r = one("a table top 30 mm between its legs is a 30 mm bridge", legs(30), "bridge", span=30, area=600, angle=90)
+    check(r["needs_support"] is True, "printing: too far to bridge without support", str(r["needs_support"]))
+    r = one("8 mm between the legs is a bridge too", legs(8), "bridge", span=8, area=160)
+    check(r["needs_support"] is False, "printing: and that one needs no support", str(r["needs_support"]))
+
+    shelf = Box(5, 20, 30, align=LOW) + Pos(5, 0, 25) * Box(15, 20, 5, align=LOW)
+    r = one("a shelf 15 mm out from its wall", shelf, "overhang", reach=15, area=300, angle=90, height=25)
+    check(r["needs_support"] is True and r["best"][0]["support_mm2"] == 0 and r["best"][0]["up"] in ("-z", "+y", "-y", "+x", "-x"),
+          "printing: says which way up needs none", str(r["best"]))
+    peg = legs(8) + Pos(0, 0, 8.5) * Box(2, 2, 3)
+    one("a peg hanging under the table starts in mid-air", peg, "floating", area=4, height=7)
+
+    lean = lambda deg: extrude(Plane.XZ * Polygon((0, 0), (10, 0), (10 + 20 * math.tan(math.radians(deg)), 20), (0, 20), align=None), -10)  # noqa: E731
+    r = look(lean(45))
+    check(r["regions"] == [], "printing: a 45 degree slope is fine", str(r["regions"]))
+    one("a 60 degree slope is not", lean(60), "overhang", angle=60, reach=20 * math.tan(math.radians(60)))
+
+    tunnel = lambda d: Box(40, 20, 40) - Rot(90, 0, 0) * Cylinder(d / 2, 20)  # noqa: E731
+    r = one("a 6 mm hole lying down bridges itself", tunnel(6), "bridge", tol=0.05, span=6 * math.sin(math.radians(45)))
+    check(r["needs_support"] is False, "printing: and needs no support", str(r["regions"]))
+    r = look(tunnel(24))
+    check(r["needs_support"] is True, "printing: a 24 mm one does", str(r["regions"]))
+    r = look(Pos(0, 0, 10) * Sphere(10))
+    check(r["needs_support"] and r["bed_contact_mm2"] < 3 and any("bed" in x for x in r["notes"]),
+          "printing: a ball barely touches the bed", str(r))
+
+    # the Pi enclosure: designed to print base floor-down and lid top-down without supports
+    r = look(_build("pi4_base.py"))
+    check(r["needs_support"] is False, "printing: Pi base, floor down, no supports", str(r["regions"][:4]))
+    lid = _build("pi4_lid.py")
+    r = look(lid, "-z")
+    check(r["needs_support"] is False, "printing: Pi lid, top down, no supports", str(r["regions"][:4]))
+    r = look(lid, "+z")
+    check(r["needs_support"] is True and r["best"][0]["up"] == "-z", "printing: Pi lid the other way up needs them, and is told to flip",
+          str(r["best"]))
+
+
+def callouts(check):
+    from callouts import hole_note, number, opening_note, shaft_note
+
+    base = {"count": 4, "diameter": 2.9, "length": 19.5, "through": True}
+    for want, got in {
+        "4X Ø2.9 THRU": hole_note(base),
+        "Ø2.9 THRU": hole_note(base | {"count": 1}),
+        "4X Ø2.2 ↧5": hole_note(base | {"diameter": 2.2, "length": 5.0, "through": False}),
+        "2X Ø3.4 THRU ⌴ Ø6.5 ↧3": hole_note(base | {"count": 2, "diameter": 3.4, "counterbore": {"diameter": 6.5, "depth": 3.0}}),
+        "Ø3.4 THRU ⌵ Ø6.7 X 90°": hole_note(base | {"count": 1, "diameter": 3.4, "countersink": {"diameter": 6.7, "angle": 90.0}}),
+        "4X Ø6 BOSS, 4 HIGH": shaft_note({"count": 4, "diameter": 6.0, "length": 4.0}),
+        "2X NOTCH 15 X 3": opening_note("notch", "15 x 3", 2),
+        "7X OPENING 2 X 22": opening_note("hole", "2 x 22", 7),
+        "24X NOTCH, 3.63 mm² EACH": opening_note("notch", "3.63 mm2", 24),
+        "0.5 / 12 / 3.142": " / ".join(map(number, (0.50, 12.0, 3.14159))),
+    }.items():
+        check(got == want, f"callouts: {want}", got)
+
+
+def drawings(check):
+    import re
+    import tempfile
+    from pathlib import Path
+
+    import perceive
+    import worker
+    from drawing import draw
+
+    out = Path(tempfile.mkdtemp(prefix="cadtest-drawing-"))
+
+    def make(shape, **kw):
+        report = worker.inspect_shape(shape) | perceive.checks(shape)
+        r = draw(shape, out, report, **kw)
+        svg = (out / "drawing.svg").read_text()
+        # what a reader sees: text runs joined per note, and where each stands
+        notes = {"".join(re.findall(r">([^<]*)</text>", g)): tuple(map(float, re.search(r'data-at="([-\d.]+) ([-\d.]+)"', g).groups()))
+                 for g in re.findall(r'<g class="t".*?</g>', svg)}
+        return r, svg, notes
+
+    plate = Box(60, 40, 5) + Pos(0, 0, 7.5) * Cylinder(8, 10)
+    for x in (-24, 24):
+        for y in (-14, 14):
+            plate -= Pos(x, y, 0) * Cylinder(1.7, 5)
+    r, svg, notes = make(plate, title="plate <1>")
+    at = {d["view"]: d for d in r["dimensions"] if "positions" in d}
+    check(at["top"]["positions"] == {"x": [0.0, 6.0, 54.0, 60.0], "y": [0.0, 6.0, 34.0, 40.0]},
+          "drawing: hole positions from the left and lower edge", str(at.get("top")))
+    check(all(k in notes for k in ("6", "54", "34", "60", "40")) and "plate &lt;1&gt;" in svg, "drawing: positions and title are on the sheet",
+          str(sorted(notes)))
+    check(any("top" == d["view"] and d.get("note") == "4X Ø3.4 THRU" for d in r["dimensions"]), "drawing: hole note", str(r["dimensions"]))
+
+    pdf = (out / "drawing.pdf").read_bytes()
+    box = [float(x) for x in re.search(rb"/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]", pdf).groups()]
+    check(pdf.startswith(b"%PDF-") and b"/Image" not in pdf and b"/Helvetica" in pdf and b"(THRU)" in pdf.replace(b" THRU", b"THRU"),
+          "drawing: the PDF is lines and text, not a picture", str(pdf[:80]))
+    check(all(near(b * 25.4 / 72, s, 0.1) for b, s in zip(box, r["sheet_mm"])), "drawing: and is true to size", f"{box} {r['sheet_mm']}")
+
+    # a notch at y = +10 on the -x side: seen from the left, y runs to the left
+    body = Box(30, 40, 20) - Pos(-15, 10, 10) * Box(6, 8, 6)
+    r, svg, notes = make(body, views=["front", "left", "right", "back", "bottom", "top", "iso"])
+    check(set(r["views"]) == {"front", "left", "right", "back", "bottom", "top", "iso"}, "drawing: all seven views", str(r["views"]))
+    v = r["views"]
+    check(v["left"][0] < v["front"][0] < v["right"][0] < v["back"][0] and v["bottom"][1] < v["front"][1] < v["top"][1],
+          "drawing: third-angle places, left of front, right of it, above and below", str(v))
+    x, y = notes["NOTCH 8 X 3"] if "NOTCH 8 X 3" in notes else notes.get("8 X 3", (0, 0))
+    check(v["left"][0] < x < v["left"][0] + 20, "drawing: a notch at +y shows on the left half of the left view", f"{x} {v['left']}")
+
+    # a section: hatched exactly where there is material
+    cup = Box(30, 30, 20, align=LOW) - Pos(2, 2, 3) * Box(26, 26, 20, align=LOW)
+    r, svg, notes = make(cup, views=["front", "top"], sections=[{"axis": "y", "at": 15}])
+    sec = r["sections"][0]
+    check("SECTION A-A" in notes and notes.get("A") is not None and near(sec["material_mm2"], 30 * 20 - 26 * 17), "drawing: section A-A of a cup",
+          str(sec))
+    mids = [((a[0] + b[0]) / 2, 15, (a[1] + b[1]) / 2) for a, b in sec["hatch"]]
+    check(len(mids) > 20 and all(cup.is_inside(m) for m in mids), "drawing: every hatch line lies in material", str(len(mids)))
+    for wrong, word in (({"views": ["side"]}, "views"), ({"sections": [{"axis": "q", "at": 1}]}, "axis"), ({"sections": [{"axis": "x", "at": 99}]}, "misses")):
+        try:
+            make(cup, **wrong)
+            got = "accepted"
+        except ValueError as e:
+            got = str(e)
+        check(word in got, f"drawing: refuses {wrong}", got)
+    for f in out.iterdir():
+        f.unlink()
+    out.rmdir()

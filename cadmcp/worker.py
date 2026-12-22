@@ -19,8 +19,10 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import features  # noqa: E402
 import importers  # noqa: E402
 import perceive  # noqa: E402
+import rules  # noqa: E402
 
 # ---------------------------------------------------------------- error hints
 HINTS = [
@@ -62,69 +64,13 @@ def find_result(ns):
         f"(found {len(builders)} BuildPart contexts and {len(shapes)} loose shapes).")
 
 
-def cylinder_info(face):
-    """Classify a cylindrical face: hole / boss / concave-fillet / convex-fillet."""
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    s = BRepAdaptor_Surface(face.wrapped)
-    cyl = s.Cylinder()
-    ax = cyl.Axis()
-    a = np.array([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()])
-    o = np.array([ax.Location().X(), ax.Location().Y(), ax.Location().Z()])
-    u0, u1 = s.FirstUParameter(), s.LastUParameter()
-    v0, v1 = s.FirstVParameter(), s.LastVParameter()
-    full = (u1 - u0) >= 2 * math.pi - 1e-3
-    c = face.center()
-    p = np.array([c.X, c.Y, c.Z])
-    n = face.normal_at(c)
-    n = np.array([n.X, n.Y, n.Z])
-    v = (p - o) - np.dot(p - o, a) * a
-    concave = np.dot(n, v) < 0  # normal points at the axis -> material is outside
-    if full:
-        kind = "hole" if concave else "boss/shaft"
-    else:
-        kind = "fillet_concave" if concave else "fillet_convex"
-    axis = tuple(round(float(x), 3) + 0.0 for x in a)
-    if axis[0] < 0 or (axis[0] == 0 and (axis[1] < 0 or (axis[1] == 0 and axis[2] < 0))):
-        axis = tuple(-x + 0.0 for x in axis)
-    on_axis = p - v  # point on the axis at the face's mid-height: the hole/boss centre
-    return kind, cyl.Radius(), axis, abs(v1 - v0), tuple(round(float(x), 2) + 0.0 for x in on_axis)
-
-
 def inspect_shape(shape):
-    from build123d import GeomType
     bb = shape.bounding_box()
     solids = shape.solids()
     faces = shape.faces()
     ftypes = {}
     for f in faces:
         ftypes[f.geom_type.name] = ftypes.get(f.geom_type.name, 0) + 1
-
-    features = {}
-    for f in faces:
-        if f.geom_type != GeomType.CYLINDER:
-            continue
-        try:
-            kind, r, axis, length, pos = cylinder_info(f)
-        except Exception as e:  # noqa: BLE001 - one odd face must not kill the whole report
-            features.setdefault("unclassified", []).append(str(e))
-            continue
-        key = (kind, round(r, 3), axis, round(length, 2))
-        features.setdefault(key, []).append(pos)
-
-    feat_list = []
-    for key, positions in features.items():
-        if key == "unclassified":
-            continue
-        kind, r, axis, length = key
-        item = {"type": kind, "count": len(positions), "axis": list(axis)}
-        if kind in ("hole", "boss/shaft"):
-            item["diameter"] = round(2 * r, 3)
-            item["length"] = length
-        else:
-            item["radius"] = round(r, 3)
-        item["at"] = positions[:6]
-        feat_list.append(item)
-    feat_list.sort(key=lambda d: (d["type"], -d["count"]))
 
     warnings = []
     if not shape.is_valid:
@@ -152,12 +98,12 @@ def inspect_shape(shape):
         "volume_mm3": round(vol, 3),
         "area_mm2": round(shape.area, 3),
         "bbox_size": [round(bb.size.X, 3), round(bb.size.Y, 3), round(bb.size.Z, 3)],
-        "bbox_min": [round(bb.min.X, 3), round(bb.min.Y, 3), round(bb.min.Z, 3)],
-        "bbox_max": [round(bb.max.X, 3), round(bb.max.Y, 3), round(bb.max.Z, 3)],
+        "bbox_min": [round(c, 3) + 0.0 for c in (bb.min.X, bb.min.Y, bb.min.Z)],
+        "bbox_max": [round(c, 3) + 0.0 for c in (bb.max.X, bb.max.Y, bb.max.Z)],
         "center_of_mass": com,
         "counts": {"faces": len(faces), "edges": len(shape.edges()), "vertices": len(shape.vertices())},
         "face_types": ftypes,
-        "cylindrical_features": feat_list,
+        "cylindrical_features": features.cylinders(shape),
         "warnings": warnings,
     }
 
@@ -221,6 +167,12 @@ def cmd_build(model_dir: Path):
     export_step(shape, str(model_dir / "model.step"))
     export_stl(shape, str(model_dir / "model.stl"))
     (model_dir / "inspect.json").write_text(json.dumps(report, indent=1))
+    saved = model_dir / "rules.json"  # requirements given to `check` are measured again on every build
+    if saved.exists():
+        wanted = json.loads(saved.read_text())
+        left = wanted.pop("fits", [])  # these need other parts and more time
+        met, of, lines = rules.run(wanted, report, shape) if set(wanted) - {"tol"} else (0, 0, [])
+        report["requirements"] = {"met": met, "of": of, "failed": [x for x in lines if x.startswith("FAIL")], "fits": len(left)}
     report["ok"] = True
     report["files"] = {"step": str(model_dir / "model.step"), "stl": str(model_dir / "model.stl")}
     return report
@@ -345,11 +297,13 @@ def _load(model_dir: Path):
 
 
 def _report(model_dir: Path, shape):
-    """The saved build report. One written by an older version gets today's openings and walls, in memory
+    """The saved build report. One written by an older version gets today's holes, openings and walls, in memory
     only: the file is left alone."""
     f = model_dir / "inspect.json"
     rep = json.loads(f.read_text()) if f.exists() else {}
-    return rep if rep.get("checks") == perceive.walls.CHECKS else rep | perceive.checks(shape)
+    if rep.get("checks") == perceive.walls.CHECKS:
+        return rep
+    return (rep or inspect_shape(shape)) | perceive.checks(shape) | {"cylindrical_features": features.cylinders(shape)}
 
 
 def cmd_perceive(mode, args):
@@ -382,6 +336,33 @@ def cmd_perceive(mode, args):
         res = annotate.drawing(shape, d, rep, tuple(a["views"]), a.get("title"),
                                a.get("openings", True), a.get("holes", True))
         return {"ok": True, **res}
+    if mode == "print":
+        import printing
+        d = Path(a["dir"])
+        shape = _load(d)
+        r = printing.printability(shape, a["up"], a["max_overhang"], a["max_bridge"], a["nozzle"])
+        for x in r["regions"]:
+            x["words"] = rules.describe_region(x)
+        return {"ok": True, **r, "wall": _report(d, shape).get("wall_min")}
+    if mode == "check":
+        d = Path(a["dir"])
+        saved, shape = d / "rules.json", _load(d)
+        if a.get("rules") is None:
+            wanted = json.loads(saved.read_text())
+        else:
+            wanted = a["rules"]
+            try:
+                rules.validate(wanted)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+
+        def partner(name):
+            f = d.parent / name / "model.step"
+            return _load(f.parent) if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) and f.exists() else None
+        met, of, lines = rules.run(wanted, _report(d, shape), shape, partner)
+        if a.get("rules") is not None:
+            saved.write_text(json.dumps(wanted, indent=1))
+        return {"ok": True, "met": met, "of": of, "lines": lines}
     if mode == "describe":
         return {"ok": True, **perceive.describe(_load(Path(a["dir"])))}
     if mode == "section":

@@ -12,7 +12,7 @@ import time
 
 import numpy as np
 
-CHECKS = 2      # goes into every report; raise it when the wall or opening checks change
+CHECKS = 3      # goes into every report; raise it when the hole, wall or opening checks change
 SHARP = 40.0    # degrees of material: an edge with less than this is a sharp edge
 ALONG = 0.94    # cos 20 deg: the two sides of a wall face away from each other at least this well
 
