@@ -308,7 +308,7 @@ def rasterize(V, T, fid, d, up, scale, center, px, return_z=False, face_colors=N
         img[obj] = shade[obj, None] * np.asarray(face_colors, float)[ids[obj]]
     img[edge] = (0.08, 0.10, 0.15)
     img = (img * 255).astype(np.uint8)
-    return (img, zbuf) if return_z else img
+    return (img, zbuf, ids) if return_z else img
 
 
 def cmd_render(model_dir: Path, px: int):

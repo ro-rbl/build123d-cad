@@ -20,24 +20,34 @@ HERE = Path(__file__).resolve().parent
 WORKER = HERE / "worker.py"
 sys.path.insert(0, str(HERE))
 import importers  # noqa: E402
+from importlib.util import find_spec  # noqa: E402
+
 from variants import set_constants  # noqa: E402
 from walls import CHECKS  # noqa: E402
 MODELS = Path(os.environ.get("CAD_MODELS_DIR", HERE.parent / "cad_models")).resolve()
 MODELS.mkdir(parents=True, exist_ok=True)
 
+THREADS = (
+    " Threads and standard parts come from bd_warehouse, which is installed: IsoThread (bd_warehouse.thread), screws, "
+    "nuts, washers and heat-set inserts (fastener), bearings, gears. A printed thread pair: give the inside thread "
+    "0.4 mm more major diameter and shift it half a pitch along the axis; pass timeout_s=300, helical faces are slow. "
+    "Below M6 use heat-set inserts or self-cutting screws instead of printed threads."
+) if find_spec("bd_warehouse") else ""
+
 mcp = MCPServer(
     "build123d-cad",
     instructions=(
-        "Parametric CAD with build123d (Python, units = mm). Workflow: write the model with "
-        "`build` (the code must leave the final shape in a variable named `result`), read the "
-        "numeric report (it lists holes, bosses and every opening through each side with exact "
-        "bounds), check details with `describe`, `section`, `ray`, and parts against each other "
-        "with `fit`; use `render_views` to confirm the overall look, `render_labeled` for a view with callouts, `drawing` for a dimensioned 2D drawing (SVG/PDF), and `animate` for a turntable, exploded or section-sweep GIF/MP4 with labels. Check every numeric "
-        "requirement against these numbers, not the picture. A model can publish its own "
-        "measurements by setting a dict named `report`; print() output is returned too. "
+        "Parametric CAD with build123d (Python, units = mm). Workflow: write the model with `build` (the code must "
+        "leave the final shape in a variable named `result`, or a dict of named parts), state the requirements once "
+        "with `check` (every later build measures them again), read the numeric report, fix, repeat. Trust the "
+        "numbers, not the pictures: `describe`, `section` and `ray` for details, `fit` for two parts against each "
+        "other (gap, travel, turning play), `printability` for overhangs and which way up. Change constants with "
+        "build(params={...}) instead of sending the source again. `render_views` and `render_labeled` confirm the "
+        "overall look, `drawing` makes a dimensioned 2D drawing (SVG/PDF), `animate` a GIF/MP4. "
+        "A model can publish its own measurements by setting a dict named `report`; print() output is returned too. "
         "Outside parts (STEP/BREP/STL, downloaded by the user) come in with `import_model`; "
         "any model can then use `load_model(\"name\")` to fit or combine with it. "
-        "Outputs STEP and STL per model."
+        "Outputs STEP and STL per model." + THREADS
     ),
 )
 
@@ -177,7 +187,8 @@ def _fmt_walls(r: dict) -> list:
         if n := wm.get("thin_count"):
             line += f"; {n} place{'s' if n > 1 else ''} under {wm['thin_threshold']} mm (describe lists them)"
         if wm.get("partial"):
-            line += f"  (PARTIAL: {wm['probed']} of {wm['of']} faces checked, there may be a thinner one)"
+            why = f"no time to measure {wm['unmeasured']} more" if wm.get("unmeasured") else f"{wm['probed']} of {wm['of']} faces checked"
+            line += f"  (PARTIAL: {why}, there may be a thinner one)"
         out.append(line)
     if edges := r.get("sharp_edges"):
         e = edges[0]

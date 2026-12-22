@@ -204,7 +204,7 @@ def wall_thickness(shape, thin=1.2, budget_s=15.0, rays=12000):
     from motion import mesh
     end = time.process_time() + budget_s  # work, not waiting: a busy computer must not change the answer
     nothing = {"min": None, "min_at": None, "min_normal": None, "median": None, "thin": [], "thin_count": 0, "sharp_edges": [], "partial": False,
-               "faces_probed": 0, "faces": 0, "thin_threshold": thin}
+               "unmeasured": 0, "faces_probed": 0, "faces": 0, "thin_threshold": thin}
     if not shape.solids():
         return nothing
     faces = list(shape.faces())
@@ -240,13 +240,14 @@ def wall_thickness(shape, thin=1.2, budget_s=15.0, rays=12000):
     first = order[np.r_[True, pair[order][1:] != pair[order][:-1]]]
     lo, hi = _bounds(V, T, F, len(faces), tol)
     least = np.maximum(lo[b[first]] - hi[a[first]], lo[a[first]] - hi[b[first]]).max(1)
-    exact, found, best, partial = _Exact(shape, faces), [], math.inf, False
-    for k in np.lexsort((dist[first], np.maximum(least, 0))):
+    exact, found, best, left = _Exact(shape, faces), [], math.inf, 0
+    todo = np.lexsort((dist[first], np.maximum(least, 0)))
+    for n, k in enumerate(todo):
         s, i, j = first[k], int(a[first[k]]), int(b[first[k]])
         if least[k] >= max(best, thin):
             continue
         if time.process_time() > end:
-            partial = True
+            left = int((least[todo[n:]] < max(best, thin)).sum())
             break
         both, flat = frozenset((i, j)), facing[s] >= ALONG
         if both in sharp:
@@ -262,7 +263,7 @@ def wall_thickness(shape, thin=1.2, budget_s=15.0, rays=12000):
             best = min(best, t)
             found.append((t, at, i))
     if not found:
-        return nothing | {"faces": len(faces), "sharp_edges": edges[:20], "partial": partial}
+        return nothing | {"faces": len(faces), "sharp_edges": edges[:20], "partial": left > 0, "unmeasured": left}
     found.sort(key=lambda f: f[0])
 
     def entry(t, p, i):
@@ -274,6 +275,6 @@ def wall_thickness(shape, thin=1.2, budget_s=15.0, rays=12000):
     probed = len(np.unique(F2[own]))
     return {"min": top["t"], "min_at": top["at"], "min_normal": top["normal"],
             "median": round(float(np.median(dist[facing >= ALONG])) if (facing >= ALONG).any() else top["t"], 3),
-            "faces_probed": probed, "faces": len(faces), "partial": partial or (faceted and probed < len(faces)),
+            "faces_probed": probed, "faces": len(faces), "partial": left > 0 or (faceted and probed < len(faces)), "unmeasured": left,
             "thin_threshold": thin, "thin_count": sum(f[0] < thin for f in found), "thin": walls,
             "sharp_edges": edges[:20]}

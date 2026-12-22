@@ -17,8 +17,10 @@ import time
 
 import numpy as np
 
-COARSE, FINE = 0.002, 0.00005  # how far a mesh may be off the true surface
-INSET = 0.005                  # the moving part is made this much slimmer while looking for contacts
+COARSE = (0.012, 0.005, 0.002)  # how far a mesh may be off the true surface: the finest that stays small enough
+MANY = 25_000                   # triangles
+FINE = 0.00005                  # the same, for measuring a contact that was found
+NEARBY = 1.0                    # ... which is done this far around it
 BAND = 0.03                    # contacts this close to the first one are measured again
 CHECK = 0.02                   # the exact overlap is tested this far before and after a contact
 TOUCH = 1e-6                   # mm3: less overlap than this is touching, not colliding
@@ -62,9 +64,16 @@ class Part:
     """A shape with its faces and coarse mesh, so several searches share one mesh."""
 
     def __init__(self, shape):
+        from OCP.BRepTools import BRepTools
         self.shape = shape
         self.faces = list(shape.faces())
-        self.coarse = mesh(list(enumerate(self.faces)), COARSE, whole=shape)
+        self.tol = None
+        BRepTools.Clean_s(shape.wrapped)  # a finer mesh from earlier would be kept as it is
+        for tol in COARSE:
+            m = mesh(list(enumerate(self.faces)), tol, whole=shape)
+            if self.tol is not None and len(m[1]) > MANY:
+                break
+            self.tol, self.coarse = tol, m
 
     def fine(self, ids):
         return mesh([(i, self.faces[i]) for i in ids], FINE, 0.1)
@@ -141,19 +150,19 @@ def _near(lo, hi, tlo, thi, reach, size=192):
 
 
 def contacts(tb, fb, ta, fa, start, limit, slack, band):
-    """Where the leading side of b meets the facing side of a: [(move, face of b, face of a)], nearest
-    first, one entry per pair of faces, from `start` up to the first contact + band."""
+    """Where the leading side of b meets the facing side of a: [(move, face of b, face of a, (u, v))],
+    nearest first, one entry per pair of faces, from `start` up to the first contact + band."""
     tb, fb, db, cb = _side(tb, fb, +1)
     ta, fa, da, ca = _side(ta, fa, -1)
     best, hits = limit, []
 
-    def note(gap, ok, rows_b, rows_a):
+    def note(gap, ok, rows_b, rows_a, place):
         nonlocal best
         i, j = np.nonzero(ok & (gap <= best + band) & (gap >= start))
         if len(i):
             g = np.maximum(gap[i, j], 0.0)
             best = min(best, float(g.min()))
-            hits.append((g, rows_b(i, j), rows_a(i, j)))
+            hits.append((g, rows_b(i, j), rows_a(i, j), place(i, j)))
 
     def corner_on_face(p, fp, tri, ft, det, cos, s):
         """s = +1: corners of b, faces of a. s = -1: corners of a, faces of b."""
@@ -166,7 +175,7 @@ def contacts(tb, fb, ta, fa, start, limit, slack, band):
             gap = s * (tri[c, 0, 2] + m * e[c, 2] + n * g[c, 2] - p[q, 2][:, None])
             ok = (m >= -1e-9) & (n >= -1e-9) & (m + n <= 1 + 1e-9) & (gap * cos[c] >= -slack) & (gap > -0.5)
             of_p, of_t = (lambda i, j: fp[q[i]]), (lambda i, j: ft[c[j]])  # noqa: B023 - used at once
-            note(gap, ok, *((of_p, of_t) if s > 0 else (of_t, of_p)))
+            note(gap, ok, *((of_p, of_t) if s > 0 else (of_t, of_p)), lambda i, j: p[q[i], :2])  # noqa: B023
 
     corner_on_face(*_corners(tb, fb), ta, fa, da, ca, +1)
     corner_on_face(*_corners(ta, fa), tb, fb, db, cb, -1)
@@ -186,17 +195,18 @@ def contacts(tb, fb, ta, fa, start, limit, slack, band):
             cos = np.abs(den) / np.sqrt((ry * sw - rw * sy) ** 2 + (rw * sx - rx * sw) ** 2 + den ** 2)
             ok = (t >= -1e-9) & (t <= 1 + 1e-9) & (m >= -1e-9) & (m <= 1 + 1e-9) & (cos > PARALLEL) \
                 & (gap * cos >= -slack) & (gap > -0.5)
-        note(gap, ok, lambda i, j: fp[q[i]], lambda i, j: fk[c[j]])  # noqa: B023 - used at once
+        note(gap, ok, lambda i, j: fp[q[i]], lambda i, j: fk[c[j]],  # noqa: B023 - used at once
+             lambda i, j: p[q[i], :2] + t[i, j][:, None] * r[q[i], :2])  # noqa: B023
 
     if not hits:
         return []
-    g, b, a = (np.concatenate(x) for x in zip(*hits))
+    g, b, a, uv = (np.concatenate(x) for x in zip(*hits))
     out = {}
     for i in np.argsort(g, kind="stable"):
         if g[i] > best + band:
             break
-        out.setdefault((int(b[i]), int(a[i])), float(g[i]))
-    return [(w, *pair) for pair, w in out.items()]
+        out.setdefault((int(b[i]), int(a[i])), (float(g[i]), uv[i]))
+    return [(w, *pair, at) for pair, (w, at) in out.items()]
 
 
 class _Straight:
@@ -281,10 +291,19 @@ class _Turn:
         return Pos(*self.c) * Rot(*(deg if k == self.axis else 0 for k in "xyz")) * Pos(*-self.c) * shape
 
 
-def _search(way, a_mesh, b_mesh, start, limit, tol, inset):
+def _search(way, a_mesh, b_mesh, start, limit, tol, inset, near=None):
+    """Contacts of two meshes; with `near`, only around those places on the (u, v) plane."""
     V, T, F = b_mesh
     tb = way.flat(_inset(V, T, way.along(V), inset)[T], F, tol, False)
     ta = way.flat(a_mesh[0][a_mesh[1]], a_mesh[2], tol, True)
+    if near is not None:
+        def around(tri, fid):
+            lo, hi = tri[:, :, :2].min(1), tri[:, :, :2].max(1)
+            keep = np.zeros(len(tri), bool)
+            for p in near:
+                keep |= ((lo <= p + NEARBY) & (hi >= p - NEARBY)).all(1)
+            return tri[keep], fid[keep]
+        tb, ta = around(*tb), around(*ta)
     return contacts(*tb, *ta, start, limit, 2.5 * tol, BAND)
 
 
@@ -296,9 +315,11 @@ def overlap_volume(a, b):
         raise RuntimeError(f"boolean intersection failed: {e}") from e
 
 
-def _first_touch(way, a, b, limit, base):
+def _first_touch(way, a, b, limit, base, slow=False):
     """Move of b (in w units, mm) at which it first collides with a, or None within the limit.
-    `base` = the volume they share at the start, if the caller already knows it."""
+    `base` = the volume they share at the start, if the caller already knows it. `slow`: the exact overlap of
+    these parts is slow (threads), so it is only used to make sure that no earlier contact was missed; a
+    contact that merely grazes then counts as one."""
     base = overlap_volume(a.shape, b.shape) if base is None else base
     hit = lambda w: overlap_volume(a.shape, way.place(b.shape, w)) > base + TOUCH  # noqa: E731
 
@@ -308,31 +329,33 @@ def _first_touch(way, a, b, limit, base):
             lo, hi = (lo, mid) if hit(mid) else (mid, hi)
         return lo
 
-    free, start = 0.0, -np.inf
+    free, start, tol = 0.0, -np.inf, max(a.tol, b.tol)
     for _ in range(6):
-        found = _search(way, a.coarse, b.coarse, start, limit, COARSE, INSET)
+        found = _search(way, a.coarse, b.coarse, start, limit, tol, 2.5 * tol)
         if not found:
             return halve(free, limit) if hit(limit) else None
-        w = found[0][0]
-        again = _search(way, a.fine({f[2] for f in found[:24]}), b.fine({f[1] for f in found[:24]}),
-                        start, min(limit, w + 2 * BAND), FINE, FINE / 5)
-        if again and abs(again[0][0] - w) <= BAND:
+        w, first = found[0][0], found[:8]
+        again = _search(way, a.fine({f[2] for f in first}), b.fine({f[1] for f in first}),
+                        start, min(limit, w + 2 * BAND), FINE, FINE / 5, near=[f[3] for f in first])
+        # the slimmer part of the first search meets shallow faces (threads, tapers) too late, never too early
+        if again and again[0][0] <= w + BAND:
             w = again[0][0]
-        if w - CHECK > free and hit(w - CHECK):
-            return halve(free, w - CHECK)  # the meshes missed an earlier contact
-        if w + CHECK > limit or hit(w + CHECK):
+        sure = (free + w) / 2 if slow else w - CHECK  # close to a contact the exact overlap is at its slowest
+        if sure > free and hit(sure):
+            return halve(free, sure)  # the meshes missed an earlier contact
+        if w + CHECK > limit or slow or hit(w + CHECK):
             return w if w <= limit else None
         free = start = w + CHECK           # they only graze each other there: look further on
     return halve(free, limit) if hit(limit) else None
 
 
-def travel(a, b, direction, limit=10.0, base=None):
+def travel(a, b, direction, limit=10.0, base=None, slow=False):
     """How far b can move along `direction` before it collides with a. None = free up to `limit`."""
-    w = _first_touch(_Straight(direction), _part(a), _part(b), limit, base)
+    w = _first_touch(_Straight(direction), _part(a), _part(b), limit, base, slow)
     return None if w is None else round(w, 3) + 0.0
 
 
-def turn(a, b, axis="z", about=(0, 0, 0), base=None):
+def turn(a, b, axis="z", about=(0, 0, 0), base=None, slow=False):
     """How far b can turn about an axis through `about` before it hits a, in degrees: {"+": ..., "-": ...}.
     "+" is counter-clockwise looking against the axis. None = all the way round."""
     a, b = _part(a), _part(b)
@@ -342,7 +365,7 @@ def turn(a, b, axis="z", about=(0, 0, 0), base=None):
     r = min(np.linalg.norm(p.coarse[0][:, across] - np.array(about, float)[across], axis=1).max() for p in (a, b))
     out = {}
     for name, sign in (("+", 1), ("-", -1)):
-        w = _first_touch(_Turn(axis, about, sign, r), a, b, 2 * math.pi * r, base)
+        w = _first_touch(_Turn(axis, about, sign, r), a, b, 2 * math.pi * r, base, slow)
         out[name] = None if w is None else round(math.degrees(w / r), 3) + 0.0
     return out
 
@@ -352,24 +375,30 @@ _AXES = np.array([v for v in itertools.product((-1, 0, 1), repeat=3) if v > (0, 
 _AXES /= np.linalg.norm(_AXES, axis=1, keepdims=True)
 
 
-def _spans(part):
-    """Extent of every face along 13 directions, grown by the mesh error: a tight, cheap outline."""
+def _spans(part, group=32):
+    """Extent of small groups of triangles along 13 directions, grown by the mesh error: a tight, cheap outline.
+    Also the face each group belongs to."""
     V, T, F = part.coarse
-    s = V @ _AXES.T
-    lo, hi = np.full((len(part.faces), len(_AXES)), np.inf), np.full((len(part.faces), len(_AXES)), -np.inf)
-    for k in range(3):
-        np.minimum.at(lo, F, s[T[:, k]])
-        np.maximum.at(hi, F, s[T[:, k]])
-    return lo - COARSE, hi + COARSE
+    s = (V @ _AXES.T)[T]
+    order = np.lexsort((np.floor(s[:, 0, 0]), np.floor(s[:, 0, 4]), np.floor(s[:, 0, 12]), F))
+    F, s = F[order], s[order]
+    new = np.nonzero(np.r_[True, F[1:] != F[:-1]])[0]
+    starts = np.unique(np.concatenate([np.arange(a, b, group) for a, b in zip(new, np.r_[new[1:], len(F)])]))
+    return (np.minimum.reduceat(s.min(1), starts) - part.tol, np.maximum.reduceat(s.max(1), starts) + part.tol, F[starts])
 
 
-def min_gap(a, b, budget_s=30.0):
-    """(distance, closest point on a, closest point on b) between two parts that do not overlap."""
+def min_gap(a, b, budget_s=20.0):
+    """(distance, closest point on a, closest point on b, sure) between two parts that do not overlap. `sure` is
+    False if time ran out before every pair of faces that might be closer was measured."""
     a, b = _part(a), _part(b)
-    (alo, ahi), (blo, bhi) = _spans(a), _spans(b)
-    bound = np.maximum(blo[None] - ahi[:, None], alo[:, None] - bhi[None]).max(2)  # never above the truth
+    (alo, ahi, af), (blo, bhi, bf) = _spans(a), _spans(b)
+    bound = np.full((len(a.faces), len(b.faces)), np.inf)  # never above the true distance of two faces
+    for s in range(0, len(alo), 128):
+        rows = slice(s, s + 128)
+        d = np.maximum(blo[None] - ahi[rows, None], alo[rows, None] - bhi[None]).max(2)
+        np.minimum.at(bound, (af[rows][:, None], bf[None]), d)
     # among pairs that may touch, try the ones whose corners are closest first
-    pick = lambda p: {i: p.coarse[0][np.unique(p.coarse[1][p.coarse[2] == i])[::1][:400:7]] for i in range(len(p.faces))}  # noqa: E731
+    pick = lambda p: [p.coarse[0][np.unique(p.coarse[1][p.coarse[2] == i])][:400:7] for i in range(len(p.faces))]  # noqa: E731
     pa, pb = pick(a), pick(b)
     order = np.argsort(bound, axis=None)
     first = []
@@ -378,17 +407,20 @@ def min_gap(a, b, budget_s=30.0):
         d = np.linalg.norm(pa[i][:, None] - pb[j][None], axis=2).min() if len(pa[i]) and len(pb[j]) else np.inf
         first.append((d, o))
     order = [o for _, o in sorted(first)] + list(order[400:])
-    best, end = (math.inf, None, None), time.process_time() + budget_s
+    best, end, sure = (math.inf, None, None), time.process_time() + budget_s, True
     for n, o in enumerate(order):
         i, j = np.unravel_index(o, bound.shape)
         if bound[i, j] >= best[0]:
             if n >= 400:
                 break
             continue
+        if time.process_time() > end and math.isfinite(best[0]):
+            sure = False
+            break
         d, p, q = a.faces[i].distance_to_with_closest_points(b.faces[j])
         if d < best[0]:
             best = (d, p, q)
-        if best[0] <= 0 or time.process_time() > end:
+        if best[0] <= 0:
             break
     d, p, q = best
-    return round(d, 4) + 0.0, [round(c, 3) + 0.0 for c in (p.X, p.Y, p.Z)], [round(c, 3) + 0.0 for c in (q.X, q.Y, q.Z)]
+    return round(d, 4) + 0.0, [round(c, 3) + 0.0 for c in (p.X, p.Y, p.Z)], [round(c, 3) + 0.0 for c in (q.X, q.Y, q.Z)], sure

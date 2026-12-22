@@ -412,12 +412,42 @@ async def group_assembly(c, tdir):
     check("'lid'" in txt(res) and "'tray'" in txt(res), "assembly: explode its parts by name", txt(res))
     res = await c.call_tool("render_views", {"name": "box", "size_px": 200})
     check("image" in [x.type for x in res.content], "assembly: renders as a whole", txt(res))
+    await c.call_tool("build", {"name": "nest", "code":
+        "result = {'post': Cylinder(3, 20), 'ring': Cylinder(8, 4) - Cylinder(3.5, 4), 'inside': Pos(0, 0, 0) * Cylinder(1, 1)}"})
+    r = txt(await c.call_tool("render_labeled", {"name": "nest"}))
+    check("'post'" in r and "'ring'" in r and "'inside'" not in r, "assembly: names the parts that can be seen, at a visible spot", r)
     r = txt(await c.call_tool("build", {"name": "user", "code": "result = load_model('box/tray')"}))
     check("OK 'user'" in r and "bbox 40.0 x 30.0 x 12.0" in r, "assembly: load_model takes a part", r)
     r = txt(await c.call_tool("build", {"name": "box/lid", "code": "result = Box(1, 1, 1)"}))
     check("part of" in r, "assembly: a part is changed by rebuilding its model", r)
     r = txt(await c.call_tool("build", {"name": "box", "code": "result = Box(5, 5, 5)"}))
     check("No built model" in txt(await c.call_tool("describe", {"name": "box/lid"})), "assembly: old parts are gone after a one-part rebuild", r)
+
+
+THREAD_PAIR = """
+from bd_warehouse.thread import IsoThread
+PITCH, GAP, LONG, TALL = 1.25, 0.2, 8.0, 5.0   # M8 coarse, GAP = radial play for printing
+low = (Align.CENTER, Align.CENTER, Align.MIN)
+outer = IsoThread(major_diameter=8, pitch=PITCH, length=LONG, external=True, end_finishes=("fade", "fade"))
+inner = IsoThread(major_diameter=8 + 2 * GAP, pitch=PITCH, length=TALL, external=False, end_finishes=("fade", "fade"))
+bolt = Cylinder(outer.min_radius, LONG, align=low) + outer
+nut = Cylinder(6.5, TALL, align=low) - Cylinder(4 + GAP, TALL, align=low) + inner
+result = {"bolt": bolt, "nut": Pos(0, 0, PITCH * 1.5) * nut}
+"""
+
+
+async def group_threads(c, tdir):
+    """Needs bd_warehouse; without it everything else still works."""
+    from importlib.util import find_spec
+    if not find_spec("bd_warehouse"):
+        print("SKIP threads: bd_warehouse is not installed in this environment")
+        return
+    r = txt(await c.call_tool("build", {"name": "m8", "code": THREAD_PAIR, "timeout_s": 300}))
+    print(r)
+    check(r.count("valid=True  solids=1") == 2, "threads: an M8 bolt and nut are one valid solid each", r)
+    # flanks stand at 30 degrees, so 0.2 of radial play is 0.2 x sin 30 between them
+    check("bolt + nut: no overlap, 0.0999 mm apart" in r or "bolt + nut: no overlap, 0.1 mm apart" in r,
+          "threads: and run in each other with 0.1 mm between the flanks", r)
 
 
 async def group_import(c, tdir):
@@ -557,6 +587,8 @@ def run_all(jobs):
             print(f"==== {g}")
             lines = p.stdout.splitlines()
             for i, line in enumerate(lines):
+                if line.startswith("SKIP "):
+                    print(line)
                 if line.startswith(("PASS ", "FAIL ")):
                     print(line)
                     n += line.startswith("PASS ")

@@ -47,13 +47,23 @@ def motion(check):
     t = M.travel(plate, block, (0, 1, 0))
     check(t is None, "travel: a resting block slides off sideways freely", str(t))
 
+    from build123d import Polygon
+    slope = lambda *pts: extrude(Polygon(*pts, align=None), 5)  # noqa: E731
+    ramp, plug = slope((0, 0), (40, 0), (40, 2), (0, 0.001)), slope((0, 1), (20, 2), (20, 3), (0, 3))
+    # the plug's lower left corner, at height 1, meets the ramp where that is 1 high too: 0.001 + x * 1.999 / 40 = 1
+    want = 0.999 / (1.999 / 40)
+    got = [M.travel(ramp, plug, (1, 0, 0), limit=30, slow=k) for k in (False, True)]
+    check(all(near(t, want, 0.005) for t in got), f"travel: a shallow ramp stops the part after {want:.2f}, on both paths", str(got))
+
     # ---- closest distance
-    g, p, q = M.min_gap(bore, shaft)
+    g, p, q, sure = M.min_gap(bore, shaft)
     check(near(g, 0.1), "min_gap: shaft in bore is 0.1", str(g))
-    g, p, q = M.min_gap(wall, cube)
+    g, p, q, sure = M.min_gap(wall, cube)
     check(g == 3.0 and near(p[0] - q[0], 3.0), "min_gap: gives the distance and the two closest points", f"{g} {p} {q}")
-    g, p, q = M.min_gap(plate, block)
+    g, p, q, sure = M.min_gap(plate, block)
     check(g == 0.0, "min_gap: touching parts are 0 apart", str(g))
+    g, p, q, sure = M.min_gap(bore, shaft, budget_s=0)
+    check(not sure, "min_gap: says so when time ran out before it was certain", str(sure))
 
 
 def turning(check):
@@ -80,7 +90,7 @@ def turning(check):
     # pair has 0.12 of play at the 12 mm pitch radius
     import involute
     a, b = involute.gear(24, 1.0, 0.06), Pos(24, 0, 0) * Rot(0, 0, 7.5) * involute.gear(24, 1.0, 0.06)
-    g, _, _ = M.min_gap(a, b)
+    g, _, _, sure = M.min_gap(a, b)
     check(near(g, 0.06 * math.cos(math.radians(20)), 0.0005), "min_gap: involute gears with 0.12 backlash", str(g))
     r = M.turn(a, b, "z", about=(24, 0, 0))
     play = math.radians(r["+"] + r["-"]) * 12

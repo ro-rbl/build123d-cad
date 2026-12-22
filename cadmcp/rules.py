@@ -158,7 +158,8 @@ def run(rules, report, shape=None, load=None):
         t, lo = w.get("t"), _spec(want if isinstance(want, list) else [want, None], 0)
         note = f" at {w.get('at')}" if t is not None else ""
         if w.get("partial"):
-            note += f", but only {w.get('probed')} of {w.get('of')} faces could be checked"
+            note += f", but {w['unmeasured']} more could not be measured in time" if w.get("unmeasured") else \
+                f", but only {w.get('probed')} of {w.get('of')} faces could be checked"
         s.add(t is not None and lo[0] - 1e-3 <= t <= lo[1] and not w.get("partial"), "thinnest wall", f"{t}{note}", lo[2])
     if "sharp_edges" in rules:
         e = report.get("sharp_edges") or []

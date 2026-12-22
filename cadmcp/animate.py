@@ -181,7 +181,7 @@ def run(mode, parts, out_dir: Path, view_dir=(1, -1, 1), frames=36, labels=None,
     key_ids = sorted({0, frames // 4, frames // 2, (3 * frames) // 4})
     for i in range(frames):
         V, T, fid, cols, offs, d, cut = frame_geometry(i)
-        img, zbuf = rasterize(V, T, fid, d, np.array(up, float), scale, center, px, return_z=True,
+        img, zbuf, _ = rasterize(V, T, fid, d, np.array(up, float), scale, center, px, return_z=True,
                               face_colors=cols)
         sheet = Image.new("RGB", (W, H), (255, 255, 255))
         sheet.paste(Image.fromarray(img), (margin, head))

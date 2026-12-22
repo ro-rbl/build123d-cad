@@ -199,9 +199,13 @@ def ray(shape, origin, direction):
 def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0, turn=None, about=(0, 0, 0)):
     """Seated check for b on a: shared volume, smallest gap and where it is, free travel per direction, and
     how far b can turn about the axis `turn` ('x', 'y' or 'z') through the point `about`."""
+    import time
+
     import motion
+    began = time.process_time()
     common = a & b
     v = float(common.volume)
+    slow = time.process_time() - began > 2.0
     if v > 1e-4:  # already colliding: say where, there is no travel to measure
         bb = common.bounding_box()
         out = {"interference_mm3": round(v, 4), "min_gap": 0.0,
@@ -211,13 +215,15 @@ def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0, turn=None, 
             out["turn"] = {"+": 0.0, "-": 0.0}
         return out | {"note": "parts already overlap when seated; they cannot move or turn"}
     pa, pb = motion.Part(a), motion.Part(b)
-    g, p, q = motion.min_gap(pa, pb)
+    g, p, q, sure = motion.min_gap(pa, pb)
     out = {"interference_mm3": round(v, 4), "min_gap": g, "gap_at": [p, q], "travel": {}}
+    if not sure:
+        out["gap_note"] = "not every pair of faces could be measured in time: the true gap may be smaller"
     for name in directions:
-        t = motion.travel(pa, pb, DIRS[name], limit, base=v)
+        t = motion.travel(pa, pb, DIRS[name], limit, v, slow)
         out["travel"][name] = t if t is not None else f"> {limit}"
     if turn:
-        out["turn"] = {k: "free" if t is None else t for k, t in motion.turn(pa, pb, turn, about, base=v).items()}
+        out["turn"] = {k: "free" if t is None else t for k, t in motion.turn(pa, pb, turn, about, v, slow).items()}
         out["turn_about"] = {"axis": turn, "through": [round(float(c), 3) + 0.0 for c in about]}
     return out
 
@@ -229,7 +235,7 @@ def checks(shape):
     w = walls.wall_thickness(shape)
     return {"checks": walls.CHECKS, "openings_by_side": openings(shape),
             "wall_min": {"t": w["min"], "at": w["min_at"], "partial": w["partial"], "probed": w["faces_probed"],
-                         "of": w["faces"], "thin_count": w["thin_count"], "thin_threshold": w["thin_threshold"]},
+                         "of": w["faces"], "unmeasured": w["unmeasured"], "thin_count": w["thin_count"], "thin_threshold": w["thin_threshold"]},
             "sharp_edges": w["sharp_edges"]}
 
 

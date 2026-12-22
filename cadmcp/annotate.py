@@ -140,7 +140,7 @@ def render_labeled(shape, out_png: Path, view="iso", labels=None, auto=True, rep
     V, T, fid, colors = tessellate_scene([x for _, x in scene], tol=diag / 800)
     center = np.array([bb.center().X, bb.center().Y, bb.center().Z])
     scale = px * 0.86 / diag
-    img, zbuf = rasterize(V, T, fid, d, np.array(up, float), scale, center, px, return_z=True, face_colors=colors)
+    img, zbuf, ids = rasterize(V, T, fid, d, np.array(up, float), scale, center, px, return_z=True, face_colors=colors)
     r, u, f = camera(d, up)
 
     def proj(p):
@@ -159,8 +159,16 @@ def render_labeled(shape, out_png: Path, view="iso", labels=None, auto=True, rep
     near_user = lambda p: any(np.linalg.norm(p - q) < 3.0 for q in user_pts)  # noqa: E731
     found = auto_labels(report or {}) if auto else []
     if auto and len(scene) > 1:
-        boxes = [(n, x.bounding_box()) for n, x in scene]
-        found = [{"text": n, "points": [[b.center().X, b.center().Y, b.max.Z]], "kind": "part"} for n, b in boxes]
+        found, first = [], 0
+        for n, x in scene:  # point at the middle of what can be seen of each part
+            last = first + len(x.faces())
+            rows, cols = np.nonzero((ids >= first) & (ids < last))
+            first = last
+            if len(rows) > 20:
+                k = np.hypot(rows - rows.mean(), cols - cols.mean()).argmin()
+                i, j = rows[k], cols[k]
+                p = center + (j + 0.5 - px / 2) / scale * r - (i + 0.5 - px / 2) / scale * u + zbuf[i, j] * f
+                found.append({"text": n, "points": [p.tolist()], "kind": "part"})
     for lab in found:
         if lab["kind"] == "opening":  # the user's own name for this opening wins
             lab["points"] = [p for p in lab["points"] if not near_user(np.array(p, float))]
