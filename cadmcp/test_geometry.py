@@ -137,3 +137,52 @@ def openings(check):
     check(sorted(top) == sorted(vents + screws), "openings: Pi lid, 7 vents and 4 screw holes", str(top))
     check([len(_spans(lid.get(k))) for k in ("+x", "-x", "-y", "+y", "-z")] == [3, 0, 4, 0, 1],
           "openings: Pi lid, the other sides", str({k: _spans(v) for k, v in lid.items()}))
+
+
+def walls(check):
+    from build123d import Circle, Plane, Polygon, Rectangle, Sketch, Spline, Vector, trace
+    from walls import wall_thickness as find
+
+    def thinnest(label, shape, want, tol=0.002):
+        r = find(shape)
+        check(near(r["min"], want, tol) and not r["partial"], f"walls: {label} = {want:g}", str({k: r[k] for k in ("min", "min_at", "partial")}))
+        return r
+
+    # ---- curved walls: the bug (only flat faces were measured)
+    thinnest("tube, 10.0 outside and 9.5 inside radius", Cylinder(10, 5) - Cylinder(9.5, 5), 0.5)
+    rib = extrude(trace(Spline((0, 0), (8, 5), (16, -3), (25, 4)), line_width=0.6), 6)
+    thinnest("S-shaped rib drawn 0.6 wide", rib, 0.6, 0.01)
+    block = Box(20, 20, 10) - Pos(7.2, 0, 0) * Cylinder(2, 10)
+    thinnest("hole of radius 2 centred 2.8 from the side", block, 0.8)
+    pin = Cylinder(2, 10) - (Cylinder(3, 1) - Cylinder(1.4, 1))
+    thinnest("4.0 pin with a groove down to 2.8", pin, 2.8)
+
+    # ---- the thin end counts, not the middle
+    thinnest("plate tapering from 2.0 to 0.6", extrude(Polygon((0, 0), (30, 0), (30, 0.6), (0, 2), align=None), 10), 0.6)
+    groove = Box(30, 10, 3) - Pos(0, 0, 1.5) * extrude(Plane.XZ * Polygon((-1.5, 0), (1.5, 0), (0, -2.7), align=None), 5, both=True)
+    thinnest("plate 3.0 with a V groove 2.7 deep", groove, 0.3)
+
+    # ---- what is not a wall
+    split = Cylinder(5, 6) - Cylinder(4, 6) - Pos(4.5, 0, 0) * Box(3, 0.3, 6)
+    thinnest("split ring 1.0 thick (its 0.3 slot is air)", split, 1.0)
+    r = thinnest("60 degree prism (its corners are not walls)", extrude(Polygon((0, 0), (20, 0), (10, 17.3205), align=None), 4), 4.0)
+    check(r["sharp_edges"] == [], "walls: 60 degree corners are not sharp edges", str(r["sharp_edges"]))
+    r = find(Box(10, 10, 10))
+    check(r["min"] == 10.0 and r["thin"] == [], "walls: a cube is as thick as it is", str(r))
+
+    # ---- the Pi enclosure: lip halves are (2.0 - 0.3) / 2 = 0.85; v0.5 said 0.78 for the base
+    for part in ("pi4_base.py", "pi4_lid.py"):
+        r = thinnest(f"{part}, lip halves", _build(part), 0.85)
+        check(r["sharp_edges"] == [], f"walls: {part} has no sharp edges", str(r["sharp_edges"]))
+    # the real defect the first version found: cutouts starting at the board edge clip the R3.3 inner corner
+    r = find(_build("pi4_base.py", CUT_INSIDE=0.0))
+    corner = 3 - math.sqrt(3.3 ** 2 - 3 ** 2)  # where the R3.3 corner (centre 82, 3) crosses x = 85
+    hits = [e for e in r["sharp_edges"] if abs(e["at"][0] - 85) < 0.01 and abs(e["at"][1] - corner) < 0.01]
+    want = math.degrees(math.acos(3 / 3.3))
+    check(len(hits) >= 1 and abs(hits[0]["angle"] - want) < 0.5,
+          f"walls: the old Pi base's sliver is a {want:.1f} degree sharp edge at the USB corner", str(r["sharp_edges"][:4]))
+    check(near(r["min"], 0.85), "walls: and does not hide the real thinnest wall", str(r["min"]))
+
+    # ---- the report's thin list names each thin place once
+    r = find(rib)
+    check(len(r["thin"]) == 1 and r["thin"][0]["t"] == r["min"], "walls: one entry for the rib, not one per sample", str(r["thin"]))

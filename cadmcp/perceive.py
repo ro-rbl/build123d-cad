@@ -1,6 +1,7 @@
 """Geometry perception for agents: exact, numeric answers instead of pictures.
 
-describe(shape)            -> structured summary: envelope, openings per side, wall thickness
+describe(shape)            -> structured summary: envelope, openings per side, walls (see walls.py)
+checks(shape)              -> the openings and walls part of every build report
 section(shape, axis, at)   -> 2D loops of a planar cut, in world coordinates
 ray(shape, origin, dir)    -> material intervals along a ray
 fit(a, b, ...)             -> shared volume, smallest gap, free travel along each axis (see motion.py)
@@ -10,6 +11,9 @@ All lengths in mm. Everything returns plain JSON-able data.
 import math
 
 from build123d import Axis, Face, Plane, Pos, Rectangle, Vector, Wire
+
+import walls
+
 
 def _vt(v):
     return (v.X, v.Y, v.Z)
@@ -175,7 +179,7 @@ def openings(shape, probe=0.25, min_area=0.5):
     return out
 
 
-# ------------------------------------------------------------------ rays / thickness
+# ------------------------------------------------------------------ rays
 def ray(shape, origin, direction):
     """Material intervals [enter, exit] (distances from origin) along a ray."""
     o = Vector(*origin)
@@ -189,62 +193,6 @@ def ray(shape, origin, direction):
             spans.append([round(t0, 3), round(t1, 3), round(t1 - t0, 3)])
     return {"origin": r3(o), "dir": r3(d), "material": spans,
             "first_hit": round(ts[0], 3) if ts else None}
-
-
-def _point_on(f):
-    """A point guaranteed on the face: centroid of its largest tessellation triangle
-    (a face's bbox centre can lie off an L-shaped or holed face)."""
-    try:
-        vs, ts = f.tessellate(0.2, 0.5)
-    except Exception:  # noqa: BLE001 - a face that cannot mesh is skipped
-        return None
-    if not ts:
-        return None
-    def area(t):
-        a, b, c = (vs[i] for i in t)
-        return (b - a).cross(c - a).length
-    a, b, c = (vs[i] for i in max(ts, key=area))
-    return (a + b + c) / 3
-
-
-def wall_thickness(shape, samples_per_face=1, max_faces=400, thin=1.2, budget_s=15.0):
-    """Thickness measured from planar faces inward along -normal (one probe per face centre).
-
-    Largest faces are probed first, within a time budget (meshes from STL have thousands of tiny
-    faces). Returns min, and every face thinner than `thin`, with location; `partial` is true if
-    the budget or face cap stopped it before every planar face was probed."""
-    import time
-    from build123d import GeomType
-    res = []
-    planar = sorted((f for f in shape.faces() if f.geom_type == GeomType.PLANE and f.area >= 0.05),
-                    key=lambda f: -f.area)
-    t_end = time.monotonic() + budget_s
-    probed = 0
-    for f in planar[:max_faces]:
-        if time.monotonic() > t_end:
-            break
-        probed += 1
-        c = _point_on(f)
-        if c is None:
-            continue
-        n = f.normal_at(c)
-        start = c - n * 1e-4
-        if not shape.is_inside(start):
-            continue
-        hits = shape.find_intersection_points(Axis(start, -n))
-        ds = sorted((p - start).dot(-n) for p, _ in hits if (p - start).dot(-n) > 1e-6)
-        if ds:
-            res.append((round(ds[0] + 1e-4, 3), r3(c, 2), r3(n, 3)))
-    partial = probed < len(planar)
-    if not res:
-        return {"min": None, "thin": [], "partial": partial}
-    res.sort()
-    vals = [t for t, _, _ in res]
-    return {"min": vals[0], "min_at": res[0][1], "min_normal": res[0][2],
-            "median": vals[len(vals) // 2], "faces_probed": len(vals),
-            "planar_faces": len(planar), "partial": partial,
-            "thin_threshold": thin,
-            "thin": [{"t": t, "at": p, "normal": n} for t, p, n in res if t < thin][:20]}
 
 
 # ------------------------------------------------------------------ pairs
@@ -269,12 +217,22 @@ def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0):
 
 
 # ------------------------------------------------------------------ describe
+def checks(shape):
+    """The part of a build report that is judged rather than read off: openings, thinnest wall, sharp edges.
+    `checks` is the version of the rules behind it."""
+    w = walls.wall_thickness(shape)
+    return {"checks": walls.CHECKS, "openings_by_side": openings(shape),
+            "wall_min": {"t": w["min"], "at": w["min_at"], "partial": w["partial"], "probed": w["faces_probed"],
+                         "of": w["faces"], "thin_count": w["thin_count"], "thin_threshold": w["thin_threshold"]},
+            "sharp_edges": w["sharp_edges"]}
+
+
 def describe(shape, probe=0.25):
     bb = shape.bounding_box()
     return {
         "envelope": {"size": r3(bb.size), "min": r3(bb.min), "max": r3(bb.max)},
         "openings_by_side": openings(shape, probe=probe),
-        "wall_thickness": wall_thickness(shape),
+        "wall_thickness": walls.wall_thickness(shape),
         "z_slices": {f"z={round(z, 2)}": _slice_summary(shape, "z", z)
                      for z in _levels(bb.min.Z, bb.max.Z)},
     }
@@ -290,6 +248,3 @@ def _slice_summary(shape, axis, at):
             "largest": s["regions"][0]["size"] if s["regions"] else None,
             "holes_in_largest": s["regions"][0]["hole_count"] if s["regions"] else 0}
 
-
-def _isfinite(x):
-    return isinstance(x, (int, float)) and math.isfinite(x)

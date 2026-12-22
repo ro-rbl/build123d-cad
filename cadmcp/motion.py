@@ -24,17 +24,21 @@ PARALLEL = 3e-4                # a face this close to parallel with the motion c
 
 
 # ------------------------------------------------------------------ meshes
-def mesh(faces, tol, ang=0.3):
-    """Corners, outward triangles and the face number of each triangle.
+def mesh(faces, tol, ang=0.3, whole=None):
+    """Corners, outward triangles and the face number of each triangle, for [(number, face), ...].
 
-    `tol` is absolute (build123d's own tessellate treats it as relative to the edge length)."""
+    `tol` is absolute (build123d's own tessellate treats it as relative to the edge length). Give the
+    `whole` shape if these are all its faces: meshing it once is far faster, and seams match."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopAbs import TopAbs_Orientation
     from OCP.TopLoc import TopLoc_Location
+    if whole is not None:
+        BRepMesh_IncrementalMesh(whole.wrapped, tol, False, ang, False)
     V, T, F, off = [], [], [], 0
     for i, f in faces:
-        BRepMesh_IncrementalMesh(f.wrapped, tol, False, ang, False)
+        if whole is None:
+            BRepMesh_IncrementalMesh(f.wrapped, tol, False, ang, False)
         loc = TopLoc_Location()
         poly = BRep_Tool.Triangulation_s(f.wrapped, loc)
         if poly is None:
@@ -43,7 +47,8 @@ def mesh(faces, tol, ang=0.3):
         for k in range(1, poly.NbNodes() + 1):
             p = poly.Node(k).Transformed(tr)
             V.append((p.X(), p.Y(), p.Z()))
-        for t in poly.Triangles():
+        for k in range(1, poly.NbTriangles() + 1):  # not poly.Triangles(): that costs 11 ms per face
+            t = poly.Triangle(k)
             a, b, c = t.Value(1) + off - 1, t.Value(2) + off - 1, t.Value(3) + off - 1
             T.append((a, c, b) if flip else (a, b, c))
             F.append(i)
@@ -55,11 +60,9 @@ class Part:
     """A shape with its faces and coarse mesh, so several searches share one mesh."""
 
     def __init__(self, shape):
-        from OCP.BRepMesh import BRepMesh_IncrementalMesh
         self.shape = shape
         self.faces = list(shape.faces())
-        BRepMesh_IncrementalMesh(shape.wrapped, COARSE, False, 0.3, False)  # whole: seams match
-        self.coarse = mesh(list(enumerate(self.faces)), COARSE)
+        self.coarse = mesh(list(enumerate(self.faces)), COARSE, whole=shape)
 
     def fine(self, ids):
         return mesh([(i, self.faces[i]) for i in ids], FINE, 0.1)
@@ -297,7 +300,7 @@ def min_gap(a, b, budget_s=30.0):
         d = np.linalg.norm(pa[i][:, None] - pb[j][None], axis=2).min() if len(pa[i]) and len(pb[j]) else np.inf
         first.append((d, o))
     order = [o for _, o in sorted(first)] + list(order[400:])
-    best, end = (math.inf, None, None), time.monotonic() + budget_s
+    best, end = (math.inf, None, None), time.process_time() + budget_s
     for n, o in enumerate(order):
         i, j = np.unravel_index(o, bound.shape)
         if bound[i, j] >= best[0]:
@@ -307,7 +310,7 @@ def min_gap(a, b, budget_s=30.0):
         d, p, q = a.faces[i].distance_to_with_closest_points(b.faces[j])
         if d < best[0]:
             best = (d, p, q)
-        if best[0] <= 0 or time.monotonic() > end:
+        if best[0] <= 0 or time.process_time() > end:
             break
     d, p, q = best
     return round(d, 4) + 0.0, [round(c, 3) + 0.0 for c in (p.X, p.Y, p.Z)], [round(c, 3) + 0.0 for c in (q.X, q.Y, q.Z)]

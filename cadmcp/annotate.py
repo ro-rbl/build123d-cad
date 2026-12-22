@@ -101,6 +101,8 @@ def auto_labels(report, max_labels=12):
     wm = report.get("wall_min") or {}
     if wm.get("t") is not None and wm["t"] < 1.2:
         out.append({"text": f"thinnest wall {wm['t']:g}", "points": [wm["at"]], "kind": "wall"})
+    for e in (report.get("sharp_edges") or [])[:1]:
+        out.append({"text": f"sharp edge {e['angle']:g} deg", "points": [e["at"]], "kind": "wall"})
     # one box per identical text (e.g. three "-y notch 11 x 3"), several leaders
     merged = {}
     for o in out:

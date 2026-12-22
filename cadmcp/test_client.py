@@ -19,7 +19,7 @@ from pathlib import Path
 from mcp import Client, StdioServerParameters
 
 HERE = Path(__file__).resolve().parent
-LOCAL = ("motion", "openings")  # groups in test_geometry.py: no server, shapes are measured in this process
+LOCAL = ("motion", "openings", "walls")  # groups in test_geometry.py: no server, shapes are measured in this process
 PLATE = """
 L, W, T = 60, 40, 5
 with BuildPart() as part:
@@ -198,6 +198,36 @@ async def group_repeats(c, tdir):
     r = txt(await c.call_tool("drawing", {"name": "cog", "views": ["top"]}))
     svg = (tdir / "cog" / "drawing.svg").read_text()
     check(svg.count("24x") == 1 and "1x D4" in svg, "drawing: one callout for 24 equal gaps, one for the bore", r)
+
+
+async def group_report(c, tdir):
+    """What the build report says about walls and edges, and how it treats reports saved by older versions."""
+    r = txt(await c.call_tool("build", {"name": "tube", "code": "result = Cylinder(10, 5) - Cylinder(9.5, 5)"}))
+    check("thinnest wall: 0.5 mm at" in r and "1 place under 1.2 mm" in r, "report: thinnest wall of a tube", r)
+    r = txt(await c.call_tool("build", {"name": "wedge", "code":
+        "result = extrude(Polygon((0, 0), (30, 0), (30, 10), align=None), 8)"}))
+    check("sharp edges" in r and "18.4 deg" in r and "8.0 mm long" in r, "report: a knife edge is called out", r)
+    r = txt(await c.call_tool("build", {"name": "block", "code": "result = Box(20, 20, 20)"}))
+    check("sharp edge" not in r and "under 1.2" not in r, "report: a plain block has nothing to warn about", r)
+    r = txt(await c.call_tool("describe", {"name": "tube"}))
+    check(json.loads(r)["wall_thickness"]["min"] == 0.5, "describe: same wall check", r)
+
+    # a report saved by v0.5: phantom notches, wall measured on flat faces only, no `checks` stamp
+    f = tdir / "tube" / "inspect.json"
+    now = json.loads(f.read_text())
+    old = {k: v for k, v in now.items() if k not in ("checks", "sharp_edges")}
+    old["wall_min"] = {"t": 5.0, "at": [9.6, 0.0, -2.5], "partial": False, "probed": 2, "of": 2}
+    old["openings_by_side"] = {"+z": {"probe_plane": "z = 2.25", "count": 1, "openings": [
+        {"kind": "notch (open to edge)", "bounds": {"x": [-10.0, 0.0], "y": [-10.0, 0.0]}, "size": [10.0, 10.0], "area": 21.5}]}}
+    f.write_text(json.dumps(old))
+    r = txt(await c.call_tool("inspect", {"name": "tube"}))
+    check("older version" in r and "rebuild" in r.lower(), "inspect: warns that an old report's checks were weaker", r)
+    r = txt(await c.call_tool("render_labeled", {"name": "tube"}))
+    check("notch" not in r and "thinnest wall 0.5" in r, "labels: use today's checks, not an old report's", r)
+    check(json.loads(f.read_text()) == old, "labels: leave the saved report as it was", "")
+    r = txt(await c.call_tool("build", {"name": "tube", "code": "result = Cylinder(10, 5) - Cylinder(9.5, 5)"}))
+    r = txt(await c.call_tool("inspect", {"name": "tube"}))
+    check("older version" not in r and "thinnest wall: 0.5 mm" in r, "inspect: no warning after a rebuild", r)
 
 
 async def group_fit(c, tdir):

@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parent
 WORKER = HERE / "worker.py"
 sys.path.insert(0, str(HERE))
 import importers  # noqa: E402
+from walls import CHECKS  # noqa: E402
 MODELS = Path(os.environ.get("CAD_MODELS_DIR", HERE.parent / "cad_models")).resolve()
 MODELS.mkdir(parents=True, exist_ok=True)
 
@@ -114,11 +115,7 @@ def _fmt_report(name: str, r: dict) -> str:
             more = " ..." if f["count"] > len(f["at"]) else ""
             out.append(f"  {f['count']}x {f['type']:<15} {size:<18} axis {f['axis']}  at {f['at']}{more}")
     out.extend(_fmt_openings(r.get("openings_by_side")))
-    if r.get("wall_min", {}).get("t") is not None:
-        wm = r["wall_min"]
-        part = (f"  (PARTIAL: largest {wm['probed']} of {wm['of']} planar faces probed; use describe/ray "
-                "for the rest)") if wm.get("partial") else ""
-        out.append(f"thinnest wall (probe from planar faces): {wm['t']} mm at {wm['at']}{part}")
+    out.extend(_fmt_walls(r))
     if r.get("model_report"):
         out.append("model report: " + json.dumps(r["model_report"]))
     if r.get("model_output"):
@@ -131,6 +128,22 @@ def _fmt_report(name: str, r: dict) -> str:
     if r.get("files"):
         out.append(f"files: {r['files']['step']} , {r['files']['stl']}")
     return "\n".join(out)
+
+
+def _fmt_walls(r: dict) -> list:
+    out, wm = [], r.get("wall_min") or {}
+    if wm.get("t") is not None:
+        line = f"thinnest wall: {wm['t']} mm at {wm['at']}"
+        if n := wm.get("thin_count"):
+            line += f"; {n} place{'s' if n > 1 else ''} under {wm['thin_threshold']} mm (describe lists them)"
+        if wm.get("partial"):
+            line += f"  (PARTIAL: {wm['probed']} of {wm['of']} faces checked, there may be a thinner one)"
+        out.append(line)
+    if edges := r.get("sharp_edges"):
+        e = edges[0]
+        out.append(f"sharp edges, where the material tapers to nothing: {len(edges)}{'+' if len(edges) >= 20 else ''}, "
+                   f"the sharpest {e['angle']} deg at {e['at']}, {e['length']} mm long")
+    return out
 
 
 def _fmt_openings(ob) -> list:
@@ -339,7 +352,11 @@ def inspect(name: str) -> str:
         return f"No successful build for '{name}'. Call build first."
     r = json.loads(f.read_text())
     r["ok"] = True
-    return _fmt_report(name, r)
+    text = _fmt_report(name, r)
+    if r.get("checks") != CHECKS:
+        text += ("\nWARNING: this report was made by an older version. Its thinnest wall skipped curved faces and its "
+                 "openings can include notches that do not exist. Rebuild the model, or use describe, for correct ones.")
+    return text
 
 
 @mcp.tool()

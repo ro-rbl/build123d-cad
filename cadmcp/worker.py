@@ -215,10 +215,7 @@ def cmd_build(model_dir: Path):
     if isinstance(ns.get("report"), dict):
         report["model_report"] = json.loads(json.dumps(ns["report"], default=str))
     try:
-        report["openings_by_side"] = perceive.openings(shape)
-        wt = perceive.wall_thickness(shape)
-        report["wall_min"] = {"t": wt["min"], "at": wt.get("min_at"), "partial": wt.get("partial", False),
-                              "probed": wt.get("faces_probed"), "of": wt.get("planar_faces")}
+        report |= perceive.checks(shape)
     except Exception as e:  # noqa: BLE001 - perception is extra; never fail a good build on it
         report["warnings"].append(f"perception failed: {type(e).__name__}: {e}")
     export_step(shape, str(model_dir / "model.step"))
@@ -347,6 +344,14 @@ def _load(model_dir: Path):
     return import_step(str(f))
 
 
+def _report(model_dir: Path, shape):
+    """The saved build report. One written by an older version gets today's openings and walls, in memory
+    only: the file is left alone."""
+    f = model_dir / "inspect.json"
+    rep = json.loads(f.read_text()) if f.exists() else {}
+    return rep if rep.get("checks") == perceive.walls.CHECKS else rep | perceive.checks(shape)
+
+
 def cmd_perceive(mode, args):
     """describe/section/ray/fit/labels/drawing; args is a JSON object."""
     a = json.loads(args)
@@ -357,8 +362,8 @@ def cmd_perceive(mode, args):
         for prt in a["parts"]:
             pd = Path(prt["dir"])
             parts.append({"name": pd.name, "shape": _load(pd), "move": prt.get("move")})
-            if (pd / "inspect.json").exists():
-                reports[pd.name] = json.loads((pd / "inspect.json").read_text())
+            if a.get("auto", True):
+                reports[pd.name] = _report(pd, parts[-1]["shape"])
         from annotate import VIEW_DIRS
         res = animate.run(a["mode"], parts, Path(a["out"]), VIEW_DIRS[a.get("view", "iso")][0],
                           a.get("frames", 36), a.get("labels"), a.get("auto", True), reports,
@@ -368,7 +373,7 @@ def cmd_perceive(mode, args):
         import annotate
         d = Path(a["dir"])
         shape = _load(d)
-        rep = json.loads((d / "inspect.json").read_text()) if (d / "inspect.json").exists() else {}
+        rep = _report(d, shape)
         if mode == "labels":
             png = d / f"labeled_{a['view']}.png"
             placed = annotate.render_labeled(shape, png, a["view"], a.get("labels"), a.get("auto", True),
