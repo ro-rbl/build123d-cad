@@ -100,11 +100,12 @@ def load_stl(path: Path, tol=1e-4):
 def load_file(path: Path):
     from build123d import import_brep, import_step
     kind = kind_of(path)
-    if kind == "step":
-        return import_step(str(path))
-    if kind == "brep":
-        return import_brep(str(path))
-    return load_stl(path)
+    if kind == "stl":
+        return load_stl(path)
+    shape = import_step(str(path)) if kind == "step" else import_brep(str(path))
+    if shape is None or not (shape.faces() or shape.edges()):
+        raise ValueError(f"no readable geometry in this {kind.upper()} file: it is empty or corrupt")
+    return shape
 
 
 def place(shape, scale=1.0, rotate=(0, 0, 0), move=(0, 0, 0)):

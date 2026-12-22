@@ -137,6 +137,15 @@ async def group_core(c, tdir):
     r = txt(await c.call_tool("build", {"name": "loop", "code": LOOP, "timeout_s": 5}))
     check("Timed out after 5s" in r, "infinite loop times out", r)
 
+    # the CAD engine prints straight to the process's stdout, sometimes only when it exits
+    r = txt(await c.call_tool("build", {"name": "chatty", "code":
+        "import atexit, os\natexit.register(lambda: os.write(1, b'late engine message\\n'))\nresult = Box(5, 5, 5)"}))
+    check("OK 'chatty'" in r, "engine messages after the result cannot hide it", r)
+    r = txt(await c.call_tool("build", {"name": "segv", "code": "import os\nos.kill(os.getpid(), 11)"}))
+    check("crashed" in r and "SIGSEGV" in r, "a crashed build says it crashed, and how", r)
+    r = txt(await c.call_tool("build", {"name": "empty", "code": "result = Box(5, 5, 5) - Box(9, 9, 9)"}))
+    check("BUILD FAILED" in r and "empty" in r and "worker crashed" not in r, "a model with nothing left says so", r)
+
     r = txt(await c.call_tool("build", {"name": "../evil", "code": PLATE}))
     check("Invalid model name" in r and "name must be" in r, "path-traversal name rejected with reason", r)
 
@@ -229,6 +238,22 @@ async def group_import(c, tdir):
     fake.write_text("print('hi')\n")
     r = txt(await c.call_tool("import_model", {"name": "imp_fake", "path": str(fake)}))
     check("Refused fake.step" in r and "ISO-10303-21" in r, "non-STEP bytes with .step name refused", r)
+    corrupt = tdir / "corrupt.step"
+    corrupt.write_text("ISO-10303-21;\nHEADER;\ngarbage\n")  # passes the header check, holds no part
+    r = txt(await c.call_tool("import_model", {"name": "imp_step", "path": str(corrupt)}))
+    check("no readable geometry" in r and "unexpected end of file" in r,
+          "a corrupt STEP gives the reason, in the CAD engine's own words", r)
+    check(r.startswith("Could not import corrupt.step"), "a failed import does not open with 'Imported'", r)
+    src = txt(await c.call_tool("get_source", {"name": "imp_step"}))
+    r = txt(await c.call_tool("build", {"name": "imp_step", "code": src}))
+    check("OK 'imp_step'" in r and "4x hole" in r, "after a failed re-import the kept part still rebuilds", r)
+    good = (pdir / "model.step").read_text()
+    noisy = tdir / "noisy.step"
+    noisy.write_text(good.replace("ENDSEC;\nEND-ISO", "#99999=CARTESIAN_POINT('',(#99998,0.,0.));\nENDSEC;\nEND-ISO"))
+    r = txt(await c.call_tool("import_model", {"name": "imp_noisy", "path": str(noisy)}))
+    check("OK 'imp_noisy'" in r and "4x hole" in r and "Unresolved Reference" in r,
+          "a good part in a STEP with one bad reference imports, with the engine's warning", r)
+
     r = txt(await c.call_tool("import_model", {"name": "plate", "path": str(pdir / "model.step")}))
     check("was not made by import_model" in r, "import will not overwrite a hand-built model", r)
     r = txt(await c.call_tool("build", {"name": "uses_import",

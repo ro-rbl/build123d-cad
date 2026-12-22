@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -62,13 +63,26 @@ def _run_worker(args: list[str], timeout: int) -> dict:
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"Timed out after {timeout}s. The model may be too heavy "
                 "(very many features, tiny fillets on complex edges) or stuck in a loop."}
-    lines = [l for l in p.stdout.strip().splitlines() if l.strip()]
     try:
-        return json.loads(lines[-1])
-    except Exception:  # noqa: BLE001 - empty or non-JSON output: report stderr instead
-        return {"ok": False, "error": "Worker produced no result.",
-                "stderr_tail": p.stderr.strip().splitlines()[-8:],
-                "stdout_tail": lines[-5:]}
+        r = json.loads(p.stdout)
+    except ValueError:  # it died before it could answer
+        how = signal.Signals(-p.returncode).name if p.returncode < 0 else f"exit code {p.returncode}"
+        r = {"ok": False, "error": f"The CAD process crashed ({how}). Usually the CAD engine failed on a hard "
+             "boolean, fillet or import: undo or simplify the last step you added.",
+             "stderr_tail": p.stderr.strip().splitlines()[-8:]}
+    if said := _engine_errors(p.stderr):
+        r["engine_messages"] = said
+    return r
+
+
+def _engine_errors(stderr: str) -> list:
+    """Error lines the CAD engine printed itself: often the only place the real reason is given."""
+    out = []
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", stderr).splitlines():
+        text = " ".join(line.replace("*", " ").split())
+        if re.search(r"\bERR\b|\bFAIL\b", line) and text not in out:
+            out.append(text[:300])
+    return out[:5]
 
 
 def _fmt_report(name: str, r: dict) -> str:
@@ -78,6 +92,8 @@ def _fmt_report(name: str, r: dict) -> str:
             out.append(f"At model.py line {r['line']}:\n{r.get('context', '')}")
         for h in r.get("hints", []):
             out.append(f"Hint: {h}")
+        if r.get("engine_messages"):
+            out.append("The CAD engine said:\n  " + "\n  ".join(r["engine_messages"]))
         if r.get("model_output"):
             out.append("model output (print) before the error:\n  " + "\n  ".join(r["model_output"]))
         if r.get("traceback_tail"):
@@ -109,6 +125,9 @@ def _fmt_report(name: str, r: dict) -> str:
         out.append("model output (print):\n  " + "\n  ".join(r["model_output"]))
     for w in r.get("warnings", []):
         out.append(f"WARNING: {w}")
+    if r.get("engine_messages"):
+        out.append("WARNING: the CAD engine reported problems, so check the result:\n  "
+                   + "\n  ".join(r["engine_messages"]))
     if r.get("files"):
         out.append(f"files: {r['files']['step']} , {r['files']['stl']}")
     return "\n".join(out)
@@ -203,10 +222,11 @@ def build(name: str, code: str | None = None, path: str | None = None, timeout_s
     if err := _name_error(name):
         return err
     src = code if code is not None else Path(path).expanduser().read_text()
-    return _build_src(name, src, timeout_s)
+    return _build_src(name, src, timeout_s)[1]
 
 
-def _build_src(name: str, src: str, timeout_s: int) -> str:
+def _build_src(name: str, src: str, timeout_s: int) -> tuple[bool, str]:
+    """Build `src` as model `name`: (did it work, report text)."""
     d = _model_dir(name)
     d.mkdir(parents=True, exist_ok=True)
     cur = d / "model.py"
@@ -237,7 +257,7 @@ def _build_src(name: str, src: str, timeout_s: int) -> str:
             text += ("\nThe last good build is kept: STEP/STL/report and model.py are unchanged. "
                      "The failing source is saved as model.failed.py.")
     shutil.rmtree(keep, ignore_errors=True)
-    return text
+    return bool(r.get("ok")), text
 
 
 @mcp.tool()
@@ -276,8 +296,10 @@ def import_model(name: str, path: str, scale: float = 1.0, rotate: list[float] |
                 "so the hand-written model is not replaced.")
     d.mkdir(parents=True, exist_ok=True)
     stored = "import" + src.suffix.lower()
+    aside = d / ".import_prev"  # the file behind the last good import, until the new one has built
+    aside.mkdir(exist_ok=True)
     for old in d.glob("import.*"):
-        old.unlink()
+        old.replace(aside / old.name)
     shutil.copy2(src, d / stored)
     digest = hashlib.sha256((d / stored).read_bytes()).hexdigest()[:16]
     rot = [float(x) for x in (rotate or [0, 0, 0])]
@@ -287,7 +309,14 @@ def import_model(name: str, path: str, scale: float = 1.0, rotate: list[float] |
             f"SCALE = {float(scale)!r}\nROTATE = {rot!r}   # degrees about X, then Y, then Z\n"
             f"MOVE = {mov!r}\n"
             f"result = load_import({stored!r}, SCALE, ROTATE, MOVE)\n")
-    return f"Imported {src.name} as '{name}' ({kind}, {size} bytes).\n" + _build_src(name, code, timeout_s)
+    ok, text = _build_src(name, code, timeout_s)
+    if not ok and (d / "model.step").exists():  # the last good part was kept: put its file back too
+        for old in aside.iterdir():
+            (d / stored).unlink(missing_ok=True)
+            old.replace(d / old.name)
+    shutil.rmtree(aside, ignore_errors=True)
+    return (f"Imported {src.name} as '{name}' ({kind}, {size} bytes).\n" if ok
+            else f"Could not import {src.name}:\n") + text
 
 
 @mcp.tool()

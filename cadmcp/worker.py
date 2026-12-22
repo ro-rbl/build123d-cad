@@ -3,12 +3,14 @@
   python worker.py build  <model_dir>      # runs model_dir/model.py, writes step/stl/inspect.json
   python worker.py render <model_dir> <px> # writes model_dir/views.png from model.step
 
-Prints exactly one JSON object on the last stdout line.
+Writes exactly one line to stdout: a JSON object. Everything else that prints (the CAD engine does, from
+C++, sometimes only when the process ends) goes to stderr.
 """
 import contextlib
 import io
 import json
 import math
+import os
 import re
 import sys
 import traceback
@@ -190,6 +192,8 @@ def cmd_build(model_dir: Path):
         with contextlib.redirect_stdout(out):
             exec(code, ns)  # noqa: S102 - see above
         shape = find_result(ns)
+        if shape is None or not (shape.faces() or shape.edges()):
+            raise ValueError("the final shape is empty: a subtraction or intersection left nothing")
     except Exception as e:  # noqa: BLE001 - any model error becomes a structured report for the agent
         tb = traceback.extract_tb(e.__traceback__)
         user_lines = [f for f in tb if f.filename == "model.py"]
@@ -389,6 +393,8 @@ def cmd_perceive(mode, args):
 
 
 if __name__ == "__main__":
+    reply = os.dup(1)  # the real stdout, kept for the one JSON line
+    os.dup2(2, 1)      # anything else written to stdout from here on ends up in stderr
     mode, d = sys.argv[1], Path(sys.argv[2])
     try:
         if mode == "build":
@@ -400,4 +406,5 @@ if __name__ == "__main__":
     except Exception as e:  # noqa: BLE001 - worker must always print a JSON result
         res = {"ok": False, "error": f"worker crashed: {type(e).__name__}: {e}",
                "traceback_tail": traceback.format_exc().strip().splitlines()[-6:]}
-    print(json.dumps(res))
+    with os.fdopen(reply, "w") as f:
+        f.write(json.dumps(res) + "\n")
