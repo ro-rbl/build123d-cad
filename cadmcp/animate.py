@@ -17,11 +17,10 @@ from pathlib import Path
 
 import numpy as np
 
-from annotate import COLORS, _font, _line, auto_labels, camera
-from worker import rasterize, tessellate_by_face
+from annotate import COLORS, _font, _line, auto_labels, camera, label_text
+from callouts import picture_text, picture_width
+from worker import PART_COLORS, rasterize, tessellate_by_face
 
-PART_COLORS = [(0.50, 0.68, 0.92), (1.00, 0.45, 0.16), (0.45, 0.78, 0.50), (0.80, 0.60, 0.90),
-               (0.95, 0.80, 0.30), (0.60, 0.60, 0.65)]
 CUT_COLOR = (1.0, 0.42, 0.10)
 ISO_EL = math.asin(1 / math.sqrt(3))  # elevation of the (1,-1,1) iso view
 
@@ -94,9 +93,7 @@ def run(mode, parts, out_dir: Path, view_dir=(1, -1, 1), frames=36, labels=None,
             labs.append((p["name"], np.array([bb.center().X, bb.center().Y, bb.max.Z]), k))
     elif auto:
         for a in auto_labels((reports or {}).get(names[0], {}), max_labels=6):
-            n = len(a["points"])
-            text = f"{n}x {a['text']}" if a["kind"] == "opening" and n > 1 else a["text"]
-            labs.append((text, np.array(a["points"][0], float), 0))
+            labs.append((label_text(a), np.array(a["points"][0], float), 0))
     for lab in labels or []:
         k = names.index(lab["part"]) if lab.get("part") in names else 0
         labs.append((str(lab["text"]), np.array(lab["at"], float), k))
@@ -171,7 +168,7 @@ def run(mode, parts, out_dir: Path, view_dir=(1, -1, 1), frames=36, labels=None,
             y = head + 4
             for sy, j in its:
                 y = max(y, head + sy - h / 2)
-                tw = min(tmp.textlength(labs[j][0], font=font), margin - 20)
+                tw = min(picture_width(tmp, labs[j][0], fs, _font), margin - 20)
                 x0 = 8 if side == "L" else W - 8 - tw - 2 * pad
                 boxes.append((j, side, (x0, y, x0 + tw + 2 * pad, y + h)))
                 y += h + 6
@@ -208,8 +205,7 @@ def run(mode, parts, out_dir: Path, view_dir=(1, -1, 1), frames=36, labels=None,
                     vis = False  # the point has been cut away in this frame
             # a hidden point: grey the box, no leader (lines across the part are unreadable)
             dr.rectangle(box, fill=(255, 255, 255), outline=col if vis else (200, 200, 200), width=2)
-            dr.text((box[0] + pad, box[1] + pad - 1), text, fill=(20, 20, 20) if vis else (170, 170, 170),
-                    font=font)
+            picture_text(dr, (box[0] + pad, box[1] + pad - 1), text, fs, _font, (20, 20, 20) if vis else (170, 170, 170))
             if vis:
                 bx = box[2] if side == "L" else box[0]
                 by = (box[1] + box[3]) / 2

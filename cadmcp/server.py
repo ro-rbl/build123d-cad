@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parent
 WORKER = HERE / "worker.py"
 sys.path.insert(0, str(HERE))
 import importers  # noqa: E402
+from variants import set_constants  # noqa: E402
 from walls import CHECKS  # noqa: E402
 MODELS = Path(os.environ.get("CAD_MODELS_DIR", HERE.parent / "cad_models")).resolve()
 MODELS.mkdir(parents=True, exist_ok=True)
@@ -44,15 +45,20 @@ NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def _model_dir(name: str) -> Path:
-    if not NAME_RE.match(name):
-        raise ValueError("name must be 1-64 chars of letters, digits, _ or -")
-    return MODELS / name
+    """Folder of a model, or of one part of it: "box/lid"."""
+    if _name_error(name):
+        raise ValueError(_name_error(name))
+    model, _, part = name.partition("/")
+    return MODELS / model / "parts" / part if part else MODELS / model
 
 
-def _name_error(name: str) -> str | None:
+def _name_error(name: str, whole: bool = False) -> str | None:
     """Message for an invalid model name, returned to the agent instead of raising
     (a raised error reaches the client only as a generic 'Error executing tool')."""
-    if NAME_RE.match(name):
+    model, slash, part = name.partition("/")
+    if NAME_RE.match(model) and (not slash or NAME_RE.match(part)):
+        if whole and slash:
+            return f"'{part}' is a part of '{model}': rebuild '{model}' to change it"
         return None
     return f"Invalid model name {name!r}: name must be 1-64 chars of letters, digits, _ or -"
 
@@ -88,7 +94,29 @@ def _engine_errors(stderr: str) -> list:
     return out[:5]
 
 
+def _fmt_assembly(name: str, r: dict) -> str:
+    out = [f"OK '{name}'  {len(r['parts'])} parts: {', '.join(r['parts'])}",
+           "bbox {} x {} x {} mm   volume {} mm3".format(*r["bbox_size"], r["volume_mm3"])]
+    for p in r["pairs"]:
+        how = f"OVERLAP of {p['overlap_mm3']} mm3" if p["overlap_mm3"] > 1e-4 else \
+            "touching" if p["gap"] == 0 else f"no overlap, {p['gap']:g} mm apart"
+        out.append(f"  {p['a']} + {p['b']}: {how}")
+    if any(p["overlap_mm3"] > 1e-4 for p in r["pairs"]):
+        out.append(f"  call fit with \"{name}/<part>\" names to see where")
+    if r.get("model_report"):
+        out.append("model report: " + json.dumps(r["model_report"]))
+    if r.get("model_output"):
+        out.append("model output (print):\n  " + "\n  ".join(r["model_output"]))
+    if r.get("files"):
+        out.append(f"files: {r['files']['step']} , {r['files']['stl']} (all parts), and one of each in parts/<name>/")
+    for p, part in (r.get("reports") or {}).items():
+        out += ["", _fmt_report(f"{name}/{p}", part | {"ok": True})]
+    return "\n".join(out)
+
+
 def _fmt_report(name: str, r: dict) -> str:
+    if r.get("ok") and r.get("parts"):
+        return _fmt_assembly(name, r)
     if not r.get("ok"):
         out = [f"BUILD FAILED for '{name}': {r.get('error')}"]
         if r.get("line"):
@@ -189,11 +217,19 @@ def _perceive(mode: str, args: dict, timeout: int = 120) -> str:
     return json.dumps(r, indent=1)
 
 
-def _built(name: str) -> str | None:
+def _parts(name: str) -> list:
+    """Names of the parts of a built model that has several, else an empty list."""
+    f = _model_dir(name) / "inspect.json"
+    return json.loads(f.read_text()).get("parts") or [] if f.exists() else []
+
+
+def _built(name: str, one_part: bool = False) -> str | None:
     if err := _name_error(name):
         return err
     if not (_model_dir(name) / "model.step").exists():
         return f"No built model '{name}'. Call build first."
+    if one_part and (parts := _parts(name)):
+        return f"'{name}' has several parts; use one of them: {', '.join(f'{name}/{p}' for p in parts)}"
     return None
 
 
@@ -246,9 +282,10 @@ def check(name: str, rules: dict | None = None) -> str:
       "print": {"up": "-z"}             prints that way up without supports; also max_overhang, max_bridge, nozzle
       "fits": [{"with": "base", "gap": 0.3, "travel": {"-z": 0.3}}]   this part against another; also move, rotate,
                about, overlap, turn {"axis": "z", "total": [0.3, 0.8]} (degrees, both ways together)"""
-    if err := _built(name):
+    if err := _built(name, one_part=True):
         return err
-    if rules is None and not (_model_dir(name) / "rules.json").exists():
+    d = _model_dir(name)
+    if rules is None and not (d.parents[1] / f"rules.{d.name}.json" if "/" in name else d / "rules.json").exists():
         return f"'{name}' has no saved requirements yet: call check with rules."
     r = _run_worker(["check", json.dumps({"dir": str(_model_dir(name)), "rules": rules})], 300)
     if not r.get("ok"):
@@ -266,7 +303,7 @@ def printability(name: str, up: str = "+z", max_overhang: float = 45.0, max_brid
     max_bridge mm), overhangs (held on one side, with how far they reach out) and parts that start in mid-air,
     each with its size, height above the bed and position. Also the area lying on the bed, walls under two lines
     of the nozzle, and the support each of the six ways up would need, best first."""
-    if err := _built(name):
+    if err := _built(name, one_part=True):
         return err
     if up not in ("+x", "-x", "+y", "-y", "+z", "-z"):
         return "up must be one of +x -x +y -y +z -z"
@@ -321,18 +358,46 @@ def fit(a: str, b: str, move_b: list[float] | None = None, rotate_b: list[float]
 
 
 @mcp.tool()
-def build(name: str, code: str | None = None, path: str | None = None, timeout_s: int = 90) -> str:
+def build(name: str, code: str | None = None, path: str | None = None, base: str | None = None,
+          params: dict | None = None, timeout_s: int = 90) -> str:
     """Build a build123d model and return a numeric report (bbox, volume, validity, holes/bosses/
-    fillets with sizes and positions, warnings). Pass the Python source as `code`, or `path` to a
-    .py file. `from build123d import *` is already done. The final shape must be assigned to
+    fillets with sizes and positions, openings, thinnest wall, warnings). Pass the Python source as `code`, or
+    `path` to a .py file. `from build123d import *` is already done. The final shape must be assigned to
     `result` (or be the only BuildPart in the script). Exports model.step and model.stl.
-    Re-building with the same name replaces the model (previous source kept as model.prev.py); a failed rebuild keeps the last good model and saves the failing source as model.failed.py."""
-    if (code is None) == (path is None):
-        return "Give exactly one of `code` or `path`."
-    if err := _name_error(name):
+
+    Several parts in one model, sharing their constants: result = {"tray": tray, "lid": lid}. Each part gets its
+    own report and files, every other tool takes it as "name/tray", and the report says how the parts sit together.
+
+    Variants without sending the source again: params={"WALL": 1.2} changes constants at the top of the source;
+    base="other_model" starts from that model's source. params alone rebuilds `name` with those values.
+
+    Re-building with the same name replaces the model (previous source kept as model.prev.py); a failed rebuild
+    keeps the last good model and saves the failing source as model.failed.py."""
+    if err := _name_error(name, whole=True):
         return err
-    src = code if code is not None else Path(path).expanduser().read_text()
-    return _build_src(name, src, timeout_s)[1]
+    if base is None and code is None and path is None and params:
+        if not (_model_dir(name) / "model.py").exists():
+            return f"There is no model '{name}' to change yet: pass code, path or base."
+        base = name
+    if sum(x is not None for x in (code, path, base)) != 1:
+        return "Give exactly one of `code`, `path` or `base` (or only `params`, to change this model)."
+    if base is not None:
+        if err := _name_error(base, whole=True):
+            return err
+        f = _model_dir(base) / "model.py"
+        if not f.exists():
+            return f"No model '{base}' to start from."
+        src = f.read_text()
+    else:
+        src = code if code is not None else Path(path).expanduser().read_text()
+    head = ""
+    if params:
+        try:
+            src, said = set_constants(src, params)
+        except (ValueError, SyntaxError) as e:
+            return f"Nothing built: {e}"
+        head = f"parameters changed: {', '.join(said)}\n"
+    return head + _build_src(name, src, timeout_s)[1]
 
 
 def _build_src(name: str, src: str, timeout_s: int) -> tuple[bool, str]:
@@ -349,7 +414,7 @@ def _build_src(name: str, src: str, timeout_s: int) -> tuple[bool, str]:
         if (d / "model.step").exists():
             shutil.copy2(cur, keep / "model.py")
     cur.write_text(src)
-    outputs = ("model.step", "model.stl", "inspect.json", "views.png")
+    outputs = ("model.step", "model.stl", "inspect.json", "views.png", "parts")
     for f in outputs:
         if (d / f).exists():
             (d / f).replace(keep / f)
@@ -382,7 +447,7 @@ def import_model(name: str, path: str, scale: float = 1.0, rotate: list[float] |
     sit a board on your standoffs. Returns the normal build report; then use describe/fit/render.
     Other models can use it with `load_model("<name>")`. Download files yourself: this tool
     takes local paths only, never URLs."""
-    if err := _name_error(name):
+    if err := _name_error(name, whole=True):
         return err
     if re.match(r"^[a-z][a-z0-9+.-]*://", path.strip(), re.I):
         return ("import_model takes a local file path, not a URL. Download the file yourself "
@@ -439,6 +504,8 @@ def inspect(name: str) -> str:
         return f"No successful build for '{name}'. Call build first."
     r = json.loads(f.read_text())
     r["ok"] = True
+    for p in r.get("parts") or []:
+        r.setdefault("reports", {})[p] = json.loads((f.parent / "parts" / p / "inspect.json").read_text())
     text = _fmt_report(name, r)
     if r.get("checks") != CHECKS:
         text += ("\nWARNING: this report was made by an older version. Its thinnest wall skipped curved faces and its "
@@ -471,6 +538,8 @@ def render_labeled(name: str, view: str = "iso", labels: list[dict] | None = Non
     labels: your own callouts, each {"text": "USB-C", "at": [x, y, z]} in world mm.
     auto: also label hole/boss groups, openings through the sides and walls under 1.2 mm, taken
     from the build report (only the ones visible from this view).
+    Write labels in Simplified Technical English: short, one meaning ("USB-C POWER INLET"). The automatic ones
+    follow ASME Y14.5: "4X Ø2.9 THRU", "Ø2.2 ↧5" (depth), "2X NOTCH 15 X 3", "MINIMUM WALL 0.5".
     Labels sit in the side margins so they never cover the part. The reply lists every label
     with the 3D point it marks and whether that point is visible; a hidden point gets a dashed
     leader. Saved as labeled_<view>.png in the model folder."""
@@ -493,32 +562,40 @@ def render_labeled(name: str, view: str = "iso", labels: list[dict] | None = Non
 
 
 @mcp.tool()
-def drawing(name: str, views: list[str] | None = None, title: str | None = None,
-            openings: bool = True, holes: bool = True) -> list:
-    """2D engineering drawing of a built model: third-angle front/top/right views with visible
-    edges and hidden edges dashed, overall dimensions on every view, hole callouts (count x D) where
-    the hole points at the viewer, and the size of each opening through the side that view faces.
-    Writes drawing.svg (vector, true mm), drawing.png and drawing.pdf to the model folder, returns
-    the PNG plus every dimension it drew as numbers."""
+def drawing(name: str, views: list[str] | None = None, sections: list[dict] | None = None,
+            title: str | None = None, openings: bool = True, holes: bool = True) -> list:
+    """2D engineering drawing of a built model, third-angle projection, true to size.
+
+    views: any of front, back, left, right, top, bottom, iso (default front, top, right).
+    sections: [{"axis": "y", "at": 28}] adds hatched section A-A cut at y = 28, and marks it on a view.
+    Every view gets hidden edges (dashed), overall sizes, the positions of holes and openings from the left and
+    lower edge, and notes in ASME Y14.5 style: "4X Ø2.9 THRU", "Ø2.2 ↧5" (depth).
+    Writes drawing.svg and drawing.pdf (both vector) and drawing.png to the model folder; returns the PNG and
+    every number on the sheet."""
     if err := _built(name):
         return [err]
-    views = views or ["front", "top", "right"]
-    bad = [v for v in views if v not in ("front", "top", "right")]
-    if bad or not views:
-        return [f"views must be some of front, top, right (got {views})"]
+    for s in sections or []:
+        if not isinstance(s, dict) or "axis" not in s or not isinstance(s.get("at"), (int, float)):
+            return ['each section must be {"axis": "x"|"y"|"z", "at": number}']
     r = _run_worker(["drawing", json.dumps({"dir": str(_model_dir(name)), "views": views, "title": title,
-                                            "openings": openings, "holes": holes})], 240)
+                                            "sections": sections, "openings": openings, "holes": holes})], 240)
     if not r.get("ok"):
         return [f"drawing failed: {r.get('error')}\n" + "\n".join(r.get("traceback_tail", []))]
     lines = [f"files: {r['files']['svg']} , {r['files']['pdf']} , {r['files']['png']}",
-             f"sheet {r['sheet_mm'][0]} x {r['sheet_mm'][1]} mm (SVG is true scale 1:1)"]
+             f"sheet {r['sheet_mm'][0]} x {r['sheet_mm'][1]} mm, scale 1:1 in the SVG and PDF"]
     for d in r["dimensions"]:
         if "overall" in d:
-            lines.append(f"  {d['view']}: overall {d['axes'][0]} {d['overall'][0]} x {d['axes'][1]} {d['overall'][1]}")
-        elif "callout" in d:
-            lines.append(f"  {d['view']}: {d['callout']} (first at {d['at']})")
+            (a, b), at = d["axes"], d["positions"]
+            lines.append(f"  {d['view']}: overall {a} {d['overall'][0]} x {b} {d['overall'][1]}")
+            if len(at[a]) > 2 or len(at[b]) > 2:
+                lines.append(f"  {d['view']}: positions from the left edge {a} {', '.join(f'{v:g}' for v in at[a])}; "
+                             f"from the lower edge {b} {', '.join(f'{v:g}' for v in at[b])}")
+        elif "note" in d:
+            lines.append(f"  {d['view']}: {d['note']} (first at {d['at']})")
         else:
             lines.append(f"  {d['view']}: opening {d['opening']} at {d['bounds']}")
+    for c in r["sections"]:
+        lines.append(f"  section {c['name']} at {c['axis']} = {c['at']:g}: {c['material_mm2']} mm2 of material")
     return [Image(path=r["files"]["png"]), "\n".join(lines)]
 
 
@@ -532,6 +609,7 @@ def animate(name: str, mode: str = "turntable", parts: list[dict] | None = None,
       turntable  camera orbits `name` once.
       explode    `name` plus `parts` = [{"name": "pi4_lid", "move": [0, 0, 35]}, ...]: each part
                  slides along its move vector and back; give `name` a move by listing it in parts.
+                 If `name` has several parts itself, name them here: [{"name": "lid", "move": [0, 0, 20]}].
                  Each part gets its own colour; auto labels name the parts.
       section    a cut plane sweeps through `name` along `axis` (x|y|z) and back; cut face orange.
     labels: [{"text": "USB-C", "at": [x, y, z], "part": "pi4_base"}] in world mm at rest; a label
@@ -548,19 +626,19 @@ def animate(name: str, mode: str = "turntable", parts: list[dict] | None = None,
         return ["view must be iso, iso_back, iso_left, iso_below, front, back, left or right"]
     if axis not in ("x", "y", "z"):
         return ["axis must be x, y or z"]
-    plist = [{"dir": str(_model_dir(name)), "move": None}]
+    own = _parts(name)  # a model with several parts brings them all
+    plist = {f"{name}/{p}" if own else name: None for p in own or [name]}
     for p in parts or []:
         if not isinstance(p, dict) or "name" not in p:
             return ['each part must be {"name": "...", "move": [x, y, z]}']
-        if err := _built(p["name"]):
+        full = f"{name}/{p['name']}" if p["name"] in own else p["name"]
+        if err := _built(full):
             return [err]
         mv = p.get("move")
         if mv is not None and len(mv) != 3:
             return [f"move for {p['name']} must be [x, y, z]"]
-        if p["name"] == name:
-            plist[0]["move"] = mv
-        else:
-            plist.append({"dir": str(_model_dir(p["name"])), "move": mv})
+        plist[full] = mv
+    plist = [{"dir": str(_model_dir(n)), "move": mv} for n, mv in plist.items()]
     if mode == "explode" and not any(p["move"] for p in plist):
         return ["explode needs at least one part with a move, e.g. parts=[{\"name\": \"lid\", \"move\": [0, 0, 30]}]"]
     for lab in labels or []:
@@ -597,7 +675,8 @@ def list_models() -> str:
         ok = (d / "inspect.json").exists()
         if ok:
             r = json.loads((d / "inspect.json").read_text())
-            rows.append(f"{d.name}: built, bbox {r['bbox_size']}, volume {r['volume_mm3']}")
+            what = f"{len(r['parts'])} parts: {', '.join(r['parts'])}, " if r.get("parts") else ""
+            rows.append(f"{d.name}: built, {what}bbox {r['bbox_size']}, volume {r['volume_mm3']}")
         else:
             rows.append(f"{d.name}: not built / last build failed")
     return "\n".join(rows) or f"No models yet in {MODELS}"
@@ -608,7 +687,7 @@ def get_source(name: str) -> str:
     """Return the current model.py source for a model."""
     if err := _name_error(name):
         return err
-    f = _model_dir(name) / "model.py"
+    f = _model_dir(name.partition("/")[0]) / "model.py"
     return f.read_text() if f.exists() else f"No model '{name}'."
 
 

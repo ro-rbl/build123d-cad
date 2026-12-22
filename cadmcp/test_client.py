@@ -20,7 +20,7 @@ from pathlib import Path
 from mcp import Client, StdioServerParameters
 
 HERE = Path(__file__).resolve().parent
-LOCAL = ("motion", "turning", "openings", "walls", "holes", "requirements", "printing")  # groups in test_geometry.py: no server, shapes are measured in this process
+LOCAL = ("motion", "turning", "openings", "walls", "holes", "requirements", "printing", "callouts", "drawings")  # groups in test_geometry.py: no server, shapes are measured in this process
 PLATE = """
 L, W, T = 60, 40, 5
 with BuildPart() as part:
@@ -86,6 +86,16 @@ result = Pos(2, 2, 1.5) * Box(26, 26, 3, align=(Align.MIN, Align.MIN, Align.MIN)
 
 SQUARE_HOLE = "result = Box(20, 20, 4) - Box(4.2, 4.2, 4)"
 SQUARE_BAR = "result = Box(4, 4, 8)"
+TRAY = """
+# a tray with a loose lid
+WALL = 2.0      # wall thickness
+CLR = 0.3       # gap all round
+L, W, H = 40.0, 30.0, 12.0
+INNER = L - 2 * WALL
+low = (Align.MIN,) * 3
+tray = Box(L, W, H, align=low) - Pos(WALL, WALL, WALL) * Box(INNER, W - 2 * WALL, H, align=low)
+lid = Pos(WALL + CLR, WALL + CLR, H - 3 + CLR) * Box(INNER - 2 * CLR, W - 2 * WALL - 2 * CLR, 3, align=low)
+"""
 COG = """
 result = Cylinder(13, 4) - Cylinder(2, 4)
 for i in range(24):
@@ -208,10 +218,10 @@ async def group_repeats(c, tdir):
           "report: 24 tooth gaps are 8 lines and a count", side)
     check(side.count("hole (closed)") == 1, "report: the bore is still listed on its own", side)
     r = txt(await c.call_tool("render_labeled", {"name": "cog"}))
-    check(r.count("notch") == 1 and "24x +z notch" in r, "labels: one label for 24 equal gaps", r)
+    check(r.count("NOTCH") == 1 and "24X NOTCH, 2.97 mm² EACH" in r, "labels: one label for 24 equal gaps", r)
     r = txt(await c.call_tool("drawing", {"name": "cog", "views": ["top"]}))
     svg = (tdir / "cog" / "drawing.svg").read_text()
-    check(svg.count("24x") == 1 and "1x D4" in svg, "drawing: one callout for 24 equal gaps, one for the bore", r)
+    check(svg.count("24X NOTCH") == 1 and ">4 THRU<" in svg, "drawing: one callout for 24 equal gaps, one for the bore", r)
 
 
 async def group_report(c, tdir):
@@ -238,7 +248,7 @@ async def group_report(c, tdir):
     r = txt(await c.call_tool("inspect", {"name": "tube"}))
     check("older version" in r and "rebuild" in r.lower(), "inspect: warns that an old report's checks were weaker", r)
     r = txt(await c.call_tool("render_labeled", {"name": "tube"}))
-    check("notch" not in r and "thinnest wall 0.5" in r, "labels: use today's checks, not an old report's", r)
+    check("NOTCH" not in r and "MINIMUM WALL 0.5" in r, "labels: use today's checks, not an old report's", r)
     r = txt(await c.call_tool("check", {"name": "tube", "rules": {"wall": 0.5, "holes": [{"d": 19, "through": True}]}}))
     check(r.startswith("all 2 requirements met"), "check: works on a part whose report is from an older version", r)
     check(json.loads(f.read_text()) == old, "labels: leave the saved report as it was", "")
@@ -353,6 +363,63 @@ async def group_fit_turned(c, tdir):
     check(json.loads(r)["turn"] == {"+": "free", "-": "free"}, "fit: a round bar turns freely", r)
 
 
+async def group_variants(c, tdir):
+    """Changing constants without sending the source again."""
+    one = TRAY + "result = tray\n"
+    await c.call_tool("build", {"name": "tray", "code": one})
+    r = txt(await c.call_tool("build", {"name": "tray_thin", "base": "tray", "params": {"WALL": 1.2, "W": 25}}))
+    check("OK 'tray_thin'" in r and "bbox 40.0 x 25.0 x 12.0" in r and "thinnest wall: 1.2 mm" in r,
+          "variants: a copy with other constants", r)
+    check("parameters changed: WALL 2.0 -> 1.2, W 30.0 -> 25" in r, "variants: says what was changed", r)
+    src = txt(await c.call_tool("get_source", {"name": "tray_thin"}))
+    check("WALL = 1.2      # wall thickness" in src and "L, W, H = 40.0, 25, 12.0" in src,
+          "variants: the saved source has the new values and its comments", src)
+    check(txt(await c.call_tool("get_source", {"name": "tray"})) == one, "variants: the original is untouched", "")
+    r = txt(await c.call_tool("build", {"name": "tray", "params": {"INNER": 30}}))
+    check("OK 'tray'" in r and "INNER L - 2 * WALL -> 30" in r, "variants: rebuild a model with one value changed, even a derived one", r)
+    r = txt(await c.call_tool("build", {"name": "tray", "params": {"WALLS": 3}}))
+    check("no constant WALLS" in r and "CLR, H, INNER, L, W, WALL" in r, "variants: an unknown name lists the ones there are", r)
+    r = txt(await c.call_tool("build", {"name": "tray", "code": one, "base": "tray"}))
+    check("exactly one of" in r, "variants: one source only", r)
+    r = txt(await c.call_tool("build", {"name": "new_one", "params": {"WALL": 3}}))
+    check("no model 'new_one'" in r, "variants: nothing to change yet", r)
+
+
+async def group_assembly(c, tdir):
+    """One model, several named parts."""
+    r = txt(await c.call_tool("build", {"name": "box", "code": TRAY + "result = {'tray': tray, 'lid': lid}\n"}))
+    check("OK 'box/tray'" in r and "OK 'box/lid'" in r and "floating" not in r, "assembly: a report for each part, no false alarm", r)
+    check("tray + lid: no overlap, 0.3 mm apart" in r, "assembly: how the parts sit together", r)
+    check(all((tdir / "box" / "parts" / p / f"model.{e}").exists() for p in ("tray", "lid") for e in ("step", "stl"))
+          and (tdir / "box" / "model.step").exists(), "assembly: files for each part and for the whole", r)
+    r = txt(await c.call_tool("fit", {"a": "box/tray", "b": "box/lid", "directions": ["+x", "-z"]}))
+    fj = json.loads(r)
+    check(fj["travel"] == {"+x": 0.3, "-z": 7.3}, "assembly: parts can be used by every tool", r)
+    r = txt(await c.call_tool("list_models", {}))
+    check("box: built, 2 parts: tray, lid" in r, "assembly: listed with its parts", r)
+    r = txt(await c.call_tool("check", {"name": "box/lid", "rules": {"size": [35.4, None, None], "wall": 3}}))
+    check(r.startswith("all 2 requirements met"), "assembly: requirements for one part", r)
+    r = txt(await c.call_tool("build", {"name": "box", "params": {"CLR": 0.5}}))
+    check("box/lid" in r and "requirements: 1 of 2 met" in r and "tray + lid: no overlap, 0.5 mm apart" in r,
+          "assembly: a rebuild measures them again", r)
+    r = txt(await c.call_tool("build", {"name": "box", "params": {"CLR": -0.1}}))
+    check("tray + lid: OVERLAP" in r, "assembly: colliding parts are called out", r)
+    r = txt(await c.call_tool("build", {"name": "box", "code": "result = {'tray': Box(1, 1, 1), 'lid': Bx(2)}"}))
+    check("kept" in r and "box/lid" in txt(await c.call_tool("inspect", {"name": "box/lid"})), "assembly: a failed rebuild keeps every part", r)
+    r = txt(await c.call_tool("printability", {"name": "box"}))
+    check("box/tray" in r and "box/lid" in r, "assembly: print checks are per part", r)
+    res = await c.call_tool("animate", {"name": "box", "mode": "explode", "parts": [{"name": "lid", "move": [0, 0, 20]}], "frames": 8, "size_px": 300})
+    check("'lid'" in txt(res) and "'tray'" in txt(res), "assembly: explode its parts by name", txt(res))
+    res = await c.call_tool("render_views", {"name": "box", "size_px": 200})
+    check("image" in [x.type for x in res.content], "assembly: renders as a whole", txt(res))
+    r = txt(await c.call_tool("build", {"name": "user", "code": "result = load_model('box/tray')"}))
+    check("OK 'user'" in r and "bbox 40.0 x 30.0 x 12.0" in r, "assembly: load_model takes a part", r)
+    r = txt(await c.call_tool("build", {"name": "box/lid", "code": "result = Box(1, 1, 1)"}))
+    check("part of" in r, "assembly: a part is changed by rebuilding its model", r)
+    r = txt(await c.call_tool("build", {"name": "box", "code": "result = Box(5, 5, 5)"}))
+    check("No built model" in txt(await c.call_tool("describe", {"name": "box/lid"})), "assembly: old parts are gone after a one-part rebuild", r)
+
+
 async def group_import(c, tdir):
     await need(c, "plate")
     pdir = tdir / "plate"
@@ -408,7 +475,10 @@ async def group_annotate(c, tdir):
     r = txt(res)
     print(r)
     check("image" in [x.type for x in res.content], "render_labeled returns an image", r)
-    check("'4x hole D3.4 x 5'" in r and "(visible)" in r, "auto label for the 4 holes, visible", r)
+    check("'4X Ø3.4 THRU'" in r and "(visible)" in r, "auto label for the 4 holes, visible", r)
+    r2 = txt(await c.call_tool("build", {"name": "post", "code": "result = Box(20, 20, 2) + Pos(0, 0, 4) * Cylinder(3, 6) - Pos(0, 0, 5) * Cylinder(1.1, 4)"}))
+    r2 = txt(await c.call_tool("render_labeled", {"name": "post"}))
+    check("'Ø6 BOSS, 6 HIGH, Ø2.2 ↧4'" in r2, "labels: a boss and the hole in it share one label", r2)
     check("'top of boss' -> [[0.0, 0.0, 12.5]]  (visible)" in r, "own label on a visible point", r)
     check("'under the plate' -> [[0.0, 0.0, -10.0]]  (HIDDEN" in r, "own label on a hidden point flagged", r)
     r = txt(await c.call_tool("render_labeled", {"name": "plate", "labels": [{"text": "no point"}]}))
@@ -419,13 +489,17 @@ async def group_annotate(c, tdir):
     check("image" in [x.type for x in res.content], "drawing returns an image", r)
     check("front: overall x 40.0 x z 10.0" in r and "top: overall x 40.0 x y 20.0" in r
           and "right: overall y 20.0 x z 10.0" in r, "drawing overall dims per view", r)
-    check("top: 1x D4" in r and "right: opening 6 x 4" in r, "hole callout and +x notch size", r)
+    check("top: Ø4 THRU" in r and "right: opening 6 x 4" in r, "hole callout and +x notch size", r)
+    check("top: positions from the left edge x 0, 10, 38, 40; from the lower edge y 0, 5, 10, 11, 20" in r,
+          "drawing: positions as numbers in the reply", r)
     nd = tdir / "notchbox"
     svg = (nd / "drawing.svg").read_text()
     check(svg.startswith("<svg") and "test box" in svg and (nd / "drawing.pdf").stat().st_size > 1000,
           "SVG (with title) and PDF written", svg[:200])
+    r2 = txt(await c.call_tool("drawing", {"name": "notchbox", "views": ["front", "back", "iso"], "sections": [{"axis": "y", "at": 8}]}))
+    check("section A-A at y = 8: 392.0 mm2 of material" in r2, "drawing: a section and its area", r2)
     r = txt(await c.call_tool("drawing", {"name": "notchbox", "views": ["side"]}))
-    check("views must be" in r, "unknown view refused", r)
+    check("unknown views" in r and "bottom" in r, "unknown view refused", r)
 
 
 async def group_animate(c, tdir):

@@ -8,6 +8,7 @@ C++, sometimes only when the process ends) goes to stderr.
 """
 import contextlib
 import io
+import itertools
 import json
 import math
 import os
@@ -52,6 +53,10 @@ def find_result(ns):
     from build123d import BuildPart, Shape
     if "result" in ns:
         r = ns["result"]
+        if isinstance(r, dict):  # several named parts
+            if not r or not all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(k)) for k in r):
+                raise ValueError("a result with several parts must be a dict: names (letters, digits, _ or -) to shapes")
+            return {str(k): v.part if isinstance(v, BuildPart) else v for k, v in r.items()}
         return r.part if isinstance(r, BuildPart) else r
     builders = [v for v in ns.values() if isinstance(v, BuildPart)]
     if len(builders) == 1:
@@ -120,14 +125,11 @@ def cmd_build(model_dir: Path):
         return importers.place(importers.load_file(f), scale, tuple(rotate), tuple(move))
 
     def load_model(name):
-        """The last good built shape of another model, e.g. an imported board, for fits/booleans."""
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
-            raise ValueError(f"bad model name {name!r}")
-        f = model_dir.parent / name / "model.step"
-        if not f.exists():
+        """The last good built shape of another model, or of a part ("box/lid"), for fits and booleans."""
+        d = _model(model_dir.parent, name)
+        if d is None:
             raise FileNotFoundError(f"model {name!r} has no successful build")
-        from build123d import import_step
-        return import_step(str(f))
+        return _load(d)
 
     ns["load_import"] = load_import
     ns["load_model"] = load_model
@@ -138,8 +140,10 @@ def cmd_build(model_dir: Path):
         with contextlib.redirect_stdout(out):
             exec(code, ns)  # noqa: S102 - see above
         shape = find_result(ns)
-        if shape is None or not (shape.faces() or shape.edges()):
-            raise ValueError("the final shape is empty: a subtraction or intersection left nothing")
+        for label, part in (shape.items() if isinstance(shape, dict) else [("", shape)]):
+            if part is None or not (part.faces() or part.edges()):
+                raise ValueError(f"{f'part {label!r}' if label else 'the final shape'} is empty: "
+                                 "a subtraction or intersection left nothing")
     except Exception as e:  # noqa: BLE001 - any model error becomes a structured report for the agent
         tb = traceback.extract_tb(e.__traceback__)
         user_lines = [f for f in tb if f.filename == "model.py"]
@@ -155,27 +159,55 @@ def cmd_build(model_dir: Path):
                 "hints": hints_for(msg + traceback.format_exc()),
                 "traceback_tail": traceback.format_exc().strip().splitlines()[-6:]}
 
-    from build123d import export_step, export_stl
-    report = inspect_shape(shape)
-    report["model_output"] = out.getvalue().splitlines()[-30:]
+    extra = {"model_output": out.getvalue().splitlines()[-30:]}
     if isinstance(ns.get("report"), dict):
-        report["model_report"] = json.loads(json.dumps(ns["report"], default=str))
+        extra["model_report"] = json.loads(json.dumps(ns["report"], default=str))
+    if not isinstance(shape, dict):
+        return {"ok": True, **_write(model_dir, shape, extra)}
+    return {"ok": True, **_write_assembly(model_dir, shape, extra)}
+
+
+def _write(d: Path, shape, extra):
+    """Report on one part and write its files."""
+    from build123d import export_step, export_stl
+    report = inspect_shape(shape) | extra
     try:
         report |= perceive.checks(shape)
     except Exception as e:  # noqa: BLE001 - perception is extra; never fail a good build on it
         report["warnings"].append(f"perception failed: {type(e).__name__}: {e}")
-    export_step(shape, str(model_dir / "model.step"))
-    export_stl(shape, str(model_dir / "model.stl"))
-    (model_dir / "inspect.json").write_text(json.dumps(report, indent=1))
-    saved = model_dir / "rules.json"  # requirements given to `check` are measured again on every build
+    d.mkdir(parents=True, exist_ok=True)
+    export_step(shape, str(d / "model.step"))
+    export_stl(shape, str(d / "model.stl"))
+    (d / "inspect.json").write_text(json.dumps(report, indent=1))
+    saved = _rules_file(d)  # requirements given to `check` are measured again on every build
     if saved.exists():
         wanted = json.loads(saved.read_text())
         left = wanted.pop("fits", [])  # these need other parts and more time
         met, of, lines = rules.run(wanted, report, shape) if set(wanted) - {"tol"} else (0, 0, [])
         report["requirements"] = {"met": met, "of": of, "failed": [x for x in lines if x.startswith("FAIL")], "fits": len(left)}
-    report["ok"] = True
-    report["files"] = {"step": str(model_dir / "model.step"), "stl": str(model_dir / "model.stl")}
-    return report
+    return report | {"files": {"step": str(d / "model.step"), "stl": str(d / "model.stl")}}
+
+
+def _write_assembly(d: Path, parts, extra):
+    """Every part like a model of its own (name/part), the whole together, and how each pair sits."""
+    import motion
+    from build123d import Compound, export_step, export_stl
+    reports = {k: _write(d / "parts" / k, s, {}) for k, s in parts.items()}
+    pairs = []
+    for a, b in itertools.combinations(parts, 2):
+        v = motion.overlap_volume(parts[a], parts[b])
+        pairs.append({"a": a, "b": b, "overlap_mm3": round(v, 4), "gap": motion.min_gap(parts[a], parts[b])[0] if v <= 1e-4 else 0.0})
+    for k, s in parts.items():
+        s.label = k
+    whole = Compound(label=d.name, children=list(parts.values()))
+    bb = whole.bounding_box()
+    export_step(whole, str(d / "model.step"))
+    export_stl(whole, str(d / "model.stl"))
+    size = lambda v: [round(c, 3) + 0.0 for c in (v.X, v.Y, v.Z)]  # noqa: E731
+    whole = {"checks": perceive.walls.CHECKS, "parts": list(parts), "pairs": pairs, "bbox_size": size(bb.size), "bbox_min": size(bb.min),
+             "bbox_max": size(bb.max), "volume_mm3": round(sum(r["volume_mm3"] for r in reports.values()), 3)} | extra
+    (d / "inspect.json").write_text(json.dumps(whole, indent=1))
+    return whole | {"reports": reports, "files": {"step": str(d / "model.step"), "stl": str(d / "model.stl")}}
 
 
 # ---------------------------------------------------------------- render
@@ -199,6 +231,24 @@ def tessellate_by_face(shape, tol):
         fids.extend([i] * len(t))
         off += len(v)
     return np.array(verts, float), np.array(tris, int), np.array(fids, int)
+
+
+PART_COLORS = [(0.50, 0.68, 0.92), (1.00, 0.45, 0.16), (0.45, 0.78, 0.50), (0.80, 0.60, 0.90),
+               (0.95, 0.80, 0.30), (0.60, 0.60, 0.65)]
+
+
+def tessellate_scene(shapes, tol):
+    """Several shapes as one mesh, with a colour per face."""
+    Vs, Ts, Fs, colors, v, f = [], [], [], [], 0, 0
+    for k, x in enumerate(shapes):
+        V, T, fid = tessellate_by_face(x, tol)
+        Vs.append(V)
+        Ts.append(T + v)
+        Fs.append(fid + f)
+        n = len(x.faces())
+        colors += [PART_COLORS[k % len(PART_COLORS)]] * n
+        v, f = v + len(V), f + n
+    return np.vstack(Vs), np.vstack(Ts), np.concatenate(Fs), np.array(colors)
 
 
 def rasterize(V, T, fid, d, up, scale, center, px, return_z=False, face_colors=None):
@@ -262,17 +312,17 @@ def rasterize(V, T, fid, d, up, scale, center, px, return_z=False, face_colors=N
 
 
 def cmd_render(model_dir: Path, px: int):
-    from build123d import import_step
+    from build123d import Compound
     from PIL import Image, ImageDraw
-    shape = import_step(str(model_dir / "model.step"))
-    bb = shape.bounding_box()
+    scene = _scene(model_dir)
+    bb = Compound(children=[x for _, x in scene]).bounding_box() if len(scene) > 1 else scene[0][1].bounding_box()
     diag = max(bb.diagonal, 1e-6)
-    V, T, fid = tessellate_by_face(shape, tol=diag / 800)
+    V, T, fid, colors = tessellate_scene([x for _, x in scene], tol=diag / 800)
     center = np.array([bb.center().X, bb.center().Y, bb.center().Z])
     scale = px * 0.86 / diag  # same scale in every view: sizes are comparable across views
     tiles = []
     for name, d, up, lab in VIEWS:
-        im = Image.fromarray(rasterize(V, T, fid, d, np.array(up, float), scale, center, px))
+        im = Image.fromarray(rasterize(V, T, fid, d, np.array(up, float), scale, center, px, face_colors=colors))
         dr = ImageDraw.Draw(im)
         dr.text((8, 6), f"{name}  {lab}", fill=(20, 20, 20))
         tiles.append(im)
@@ -288,12 +338,37 @@ def cmd_render(model_dir: Path, px: int):
     return {"ok": True, "png": str(out), "triangles": len(T)}
 
 
+def _model(root: Path, name):
+    """Folder of a built model, or of a part of one ("box/lid"); None if there is none."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}(/[A-Za-z0-9_-]{1,64})?", name):
+        raise ValueError(f"bad model name {name!r}")
+    model, _, part = name.partition("/")
+    d = root / model / "parts" / part if part else root / model
+    return d if (d / "model.step").exists() else None
+
+
+def _root(d: Path):
+    """The folder all models are in, from a model's or a part's folder."""
+    return d.parents[2] if d.parent.name == "parts" else d.parent
+
+
+def _rules_file(d: Path):
+    """Saved requirements. A part's are kept beside its model: the parts folder is replaced on every build."""
+    return d.parents[1] / f"rules.{d.name}.json" if d.parent.name == "parts" else d / "rules.json"
+
+
 def _load(model_dir: Path):
     from build123d import import_step
     f = model_dir / "model.step"
     if not f.exists():
         raise FileNotFoundError(f"no built model at {model_dir.name}: call build first")
     return import_step(str(f))
+
+
+def _scene(model_dir: Path):
+    """[(name, shape)]: the parts of an assembly, or the model itself."""
+    parts = json.loads((model_dir / "inspect.json").read_text()).get("parts") if (model_dir / "inspect.json").exists() else None
+    return [(p, _load(model_dir / "parts" / p)) for p in parts] if parts else [(model_dir.name, _load(model_dir))]
 
 
 def _report(model_dir: Path, shape):
@@ -331,10 +406,16 @@ def cmd_perceive(mode, args):
         if mode == "labels":
             png = d / f"labeled_{a['view']}.png"
             placed = annotate.render_labeled(shape, png, a["view"], a.get("labels"), a.get("auto", True),
-                                             rep, int(a.get("px", 900)))
+                                             rep, int(a.get("px", 900)), _scene(d))
             return {"ok": True, "png": str(png), "labels": placed}
-        res = annotate.drawing(shape, d, rep, tuple(a["views"]), a.get("title"),
-                               a.get("openings", True), a.get("holes", True))
+        import drawing
+        try:
+            res = drawing.draw(shape, d, rep, a.get("views"), a.get("title"), a.get("openings", True), a.get("holes", True),
+                               a.get("sections"))
+        except ValueError as e:  # a view or section that cannot be drawn: say why, plainly
+            return {"ok": False, "error": str(e)}
+        for cut in res["sections"]:
+            del cut["hatch"]
         return {"ok": True, **res}
     if mode == "print":
         import printing
@@ -346,7 +427,7 @@ def cmd_perceive(mode, args):
         return {"ok": True, **r, "wall": _report(d, shape).get("wall_min")}
     if mode == "check":
         d = Path(a["dir"])
-        saved, shape = d / "rules.json", _load(d)
+        saved, shape = _rules_file(d), _load(d)
         if a.get("rules") is None:
             wanted = json.loads(saved.read_text())
         else:
@@ -357,8 +438,8 @@ def cmd_perceive(mode, args):
                 return {"ok": False, "error": str(e)}
 
         def partner(name):
-            f = d.parent / name / "model.step"
-            return _load(f.parent) if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) and f.exists() else None
+            other = _model(_root(d), name)
+            return other and _load(other)
         met, of, lines = rules.run(wanted, _report(d, shape), shape, partner)
         if a.get("rules") is not None:
             saved.write_text(json.dumps(wanted, indent=1))

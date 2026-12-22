@@ -427,15 +427,15 @@ def drawings(check):
             plate -= Pos(x, y, 0) * Cylinder(1.7, 5)
     r, svg, notes = make(plate, title="plate <1>")
     at = {d["view"]: d for d in r["dimensions"] if "positions" in d}
-    check(at["top"]["positions"] == {"x": [0.0, 6.0, 54.0, 60.0], "y": [0.0, 6.0, 34.0, 40.0]},
-          "drawing: hole positions from the left and lower edge", str(at.get("top")))
+    check(at["top"]["positions"] == {"x": [0.0, 6.0, 30.0, 54.0, 60.0], "y": [0.0, 6.0, 20.0, 34.0, 40.0]},
+          "drawing: hole and boss positions from the left and lower edge", str(at.get("top")))
     check(all(k in notes for k in ("6", "54", "34", "60", "40")) and "plate &lt;1&gt;" in svg, "drawing: positions and title are on the sheet",
           str(sorted(notes)))
     check(any("top" == d["view"] and d.get("note") == "4X Ø3.4 THRU" for d in r["dimensions"]), "drawing: hole note", str(r["dimensions"]))
 
     pdf = (out / "drawing.pdf").read_bytes()
     box = [float(x) for x in re.search(rb"/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]", pdf).groups()]
-    check(pdf.startswith(b"%PDF-") and b"/Image" not in pdf and b"/Helvetica" in pdf and b"(THRU)" in pdf.replace(b" THRU", b"THRU"),
+    check(pdf.startswith(b"%PDF-") and b"/Image" not in pdf and b"/Helvetica" in pdf and b"(3.4 THRU)" in pdf,
           "drawing: the PDF is lines and text, not a picture", str(pdf[:80]))
     check(all(near(b * 25.4 / 72, s, 0.1) for b, s in zip(box, r["sheet_mm"])), "drawing: and is true to size", f"{box} {r['sheet_mm']}")
 
