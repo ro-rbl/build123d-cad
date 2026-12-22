@@ -4,7 +4,7 @@ describe(shape)            -> structured summary: envelope, openings per side, w
 checks(shape)              -> the openings and walls part of every build report
 section(shape, axis, at)   -> 2D loops of a planar cut, in world coordinates
 ray(shape, origin, dir)    -> material intervals along a ray
-fit(a, b, ...)             -> shared volume, smallest gap, free travel along each axis (see motion.py)
+fit(a, b, ...)             -> shared volume, smallest gap, free travel and free turn (see motion.py)
 
 All lengths in mm. Everything returns plain JSON-able data.
 """
@@ -196,23 +196,29 @@ def ray(shape, origin, direction):
 
 
 # ------------------------------------------------------------------ pairs
-def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0):
-    """Seated check for b on a: shared volume, smallest gap and where it is, free travel per direction."""
+def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0, turn=None, about=(0, 0, 0)):
+    """Seated check for b on a: shared volume, smallest gap and where it is, free travel per direction, and
+    how far b can turn about the axis `turn` ('x', 'y' or 'z') through the point `about`."""
     import motion
     common = a & b
     v = float(common.volume)
     if v > 1e-4:  # already colliding: say where, there is no travel to measure
         bb = common.bounding_box()
-        return {"interference_mm3": round(v, 4), "min_gap": 0.0,
-                "overlap_box": {"min": r3(bb.min), "max": r3(bb.max)},
-                "travel": {name: 0.0 for name in directions},
-                "note": "parts already overlap when seated; travel is 0 in every direction"}
+        out = {"interference_mm3": round(v, 4), "min_gap": 0.0,
+               "overlap_box": {"min": r3(bb.min), "max": r3(bb.max)},
+               "travel": {name: 0.0 for name in directions}}
+        if turn:
+            out["turn"] = {"+": 0.0, "-": 0.0}
+        return out | {"note": "parts already overlap when seated; they cannot move or turn"}
     pa, pb = motion.Part(a), motion.Part(b)
     g, p, q = motion.min_gap(pa, pb)
     out = {"interference_mm3": round(v, 4), "min_gap": g, "gap_at": [p, q], "travel": {}}
     for name in directions:
         t = motion.travel(pa, pb, DIRS[name], limit, base=v)
         out["travel"][name] = t if t is not None else f"> {limit}"
+    if turn:
+        out["turn"] = {k: "free" if t is None else t for k, t in motion.turn(pa, pb, turn, about, base=v).items()}
+        out["turn_about"] = {"axis": turn, "through": [round(float(c), 3) + 0.0 for c in about]}
     return out
 
 

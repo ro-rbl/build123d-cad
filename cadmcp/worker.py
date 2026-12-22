@@ -389,11 +389,15 @@ def cmd_perceive(mode, args):
     if mode == "ray":
         return {"ok": True, **perceive.ray(_load(Path(a["dir"])), a["origin"], a["direction"])}
     if mode == "fit":
-        from build123d import Pos
+        from build123d import Pos, Rot
         sa, sb = _load(Path(a["a"])), _load(Path(a["b"]))
-        if a.get("move_b"):
-            sb = Pos(*a["move_b"]) * sb
-        return {"ok": True, **perceive.fit(sa, sb, tuple(a["directions"]), float(a["limit"]))}
+        about, move = a.get("about") or [0, 0, 0], a.get("move_b") or [0, 0, 0]
+        if a.get("rotate_b"):  # about the given point, X then Y then Z, before the move
+            sb = Pos(*about) * Rot(*a["rotate_b"]) * Pos(*(-c for c in about)) * sb
+        if any(move):
+            sb = Pos(*move) * sb
+        return {"ok": True, **perceive.fit(sa, sb, tuple(a["directions"]), float(a["limit"]), a.get("turn"),
+                                           [x + y for x, y in zip(about, move)])}
     raise ValueError(f"unknown mode {mode}")
 
 

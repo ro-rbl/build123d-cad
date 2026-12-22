@@ -9,6 +9,7 @@ and builds the parts it needs, so groups can run side by side and in any order.
 """
 import asyncio
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,7 @@ from pathlib import Path
 from mcp import Client, StdioServerParameters
 
 HERE = Path(__file__).resolve().parent
-LOCAL = ("motion", "openings", "walls")  # groups in test_geometry.py: no server, shapes are measured in this process
+LOCAL = ("motion", "turning", "openings", "walls")  # groups in test_geometry.py: no server, shapes are measured in this process
 PLATE = """
 L, W, T = 60, 40, 5
 with BuildPart() as part:
@@ -83,12 +84,14 @@ result = Pos(2, 2, 1.5) * Box(26, 26, 3, align=(Align.MIN, Align.MIN, Align.MIN)
 """
 
 
+SQUARE_HOLE = "result = Box(20, 20, 4) - Box(4.2, 4.2, 4)"
+SQUARE_BAR = "result = Box(4, 4, 8)"
 COG = """
 result = Cylinder(13, 4) - Cylinder(2, 4)
 for i in range(24):
     result -= Rot(0, 0, 15 * i) * Pos(12.5, 0, 0) * Box(3, 1.5, 4)
 """
-PARTS = {"cog": COG, "plate": PLATE, "notchbox": NOTCHBOX, "cup": CUP, "lidblock": LIDBLOCK, "wall1": PLATE1,
+PARTS = {"hole": SQUARE_HOLE, "bar": SQUARE_BAR, "cog": COG, "plate": PLATE, "notchbox": NOTCHBOX, "cup": CUP, "lidblock": LIDBLOCK, "wall1": PLATE1,
          "cube2": CUBE2}
 failures = []
 
@@ -264,6 +267,31 @@ async def group_fit(c, tdir):
     fj = json.loads(r)
     check(fj["travel"]["+x"] == 3.0 and fj["travel"]["-x"] == "> 10.0",
           "fit: travel stops at a thin wall (no tunnelling), free the other way", r)
+
+
+async def group_fit_turned(c, tdir):
+    """Turning a part before the check, and measuring how far it can turn."""
+    await need(c, "hole", "bar")
+    want = math.degrees(math.asin(2.1 / (2 * math.sqrt(2)))) - 45  # the bar's corner meets the hole's side
+    r = txt(await c.call_tool("fit", {"a": "hole", "b": "bar", "turn": "z"}))
+    fj = json.loads(r)
+    check(fj["interference_mm3"] == 0.0 and all(abs(fj["turn"][k] - want) < 0.01 for k in ("+", "-")),
+          f"fit: 4.0 square bar in a 4.2 square hole turns {want:.2f} deg each way", r)
+    r = txt(await c.call_tool("fit", {"a": "hole", "b": "bar", "rotate_b": [0, 0, 2.5], "turn": "z"}))
+    fj = json.loads(r)
+    check(abs(fj["turn"]["+"] - (want - 2.5)) < 0.01 and abs(fj["turn"]["-"] - (want + 2.5)) < 0.01,
+          "fit: turned 2.5 deg first, there is 2.5 less one way and 2.5 more the other", r)
+    r = txt(await c.call_tool("fit", {"a": "hole", "b": "bar", "rotate_b": [0, 0, 10]}))
+    check(json.loads(r)["interference_mm3"] > 0, "fit: turned 10 deg it collides", r)
+    # turn b about its own corner, then move it: rotation comes first, about `about`
+    r = txt(await c.call_tool("fit", {"a": "hole", "b": "bar", "rotate_b": [0, 0, 90], "about": [2, 2, 0],
+                                      "move_b": [-4, 0, 0]}))
+    check(json.loads(r)["min_gap"] == 0.1, "fit: rotate about a point, then move", r)
+    r = txt(await c.call_tool("fit", {"a": "hole", "b": "bar", "turn": "up"}))
+    check("turn must be" in r, "fit: unknown turning axis refused", r)
+    r = txt(await c.call_tool("build", {"name": "round", "code": "result = Cylinder(2, 8)"}))
+    r = txt(await c.call_tool("fit", {"a": "hole", "b": "round", "turn": "z", "directions": []}))
+    check(json.loads(r)["turn"] == {"+": "free", "-": "free"}, "fit: a round bar turns freely", r)
 
 
 async def group_import(c, tdir):

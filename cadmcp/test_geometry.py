@@ -1,6 +1,6 @@
 """Geometry checks that need no server: shapes are built here and measured in this process.
 
-Run through test_client.py (groups: motion, openings, walls). Every expected number is worked out from the shape's own
+Run through test_client.py (groups: motion, turning, openings, walls). Every expected number is worked out from the shape's own
 dimensions, never copied from the code's output.
 """
 import math
@@ -54,6 +54,37 @@ def motion(check):
     check(g == 3.0 and near(p[0] - q[0], 3.0), "min_gap: gives the distance and the two closest points", f"{g} {p} {q}")
     g, p, q = M.min_gap(plate, block)
     check(g == 0.0, "min_gap: touching parts are 0 apart", str(g))
+
+
+def turning(check):
+    import motion as M
+    bore, shaft = Box(10, 10, 10) - Cylinder(2.1, 10), Cylinder(2, 14)
+    hole, bar = Box(20, 20, 4) - Box(4.2, 4.2, 4), Box(4, 4, 8)
+    want = math.degrees(math.asin(2.1 / (2 * math.sqrt(2)))) - 45      # corner of the bar meets the flat
+    r = M.turn(hole, bar, "z")
+    check(near(r["+"], want, 0.01) and near(r["-"], want, 0.01),
+          f"turn: 4.0 square bar in a 4.2 square hole turns {want:.3f} deg each way", str(r))
+    post, arm = Pos(6, 3, 0) * Box(3, 2, 4, align=LOW), Pos(5, -1, 0) * Box(5, 2, 4, align=LOW)
+    want = math.degrees(math.atan2(3, 9) - math.asin(1 / math.hypot(9, 3)))  # arm's top face meets corner (9, 3)
+    r = M.turn(post, arm, "z")
+    check(near(r["+"], want, 0.01), f"turn: an arm swings {want:.3f} deg into a post's corner", str(r))
+    want = 360 - math.degrees(math.atan2(5, 6) + math.asin(1 / math.hypot(6, 5)))  # then corner (6, 5), from behind
+    check(near(r["-"], want, 0.01), f"turn: the other way it gets {want:.2f} deg round to the post's back", str(r))
+    r = M.turn(bore, shaft, "z")
+    check(r == {"+": None, "-": None}, "turn: a round shaft in a round bore turns freely", str(r))
+    off = Pos(50, 20, 0)
+    r = M.turn(off * hole, off * bar, "z", about=(50, 20, 0))
+    want = math.degrees(math.asin(2.1 / (2 * math.sqrt(2)))) - 45
+    check(near(r["+"], want, 0.01), "turn: about an axis away from the origin", str(r))
+    # a gear pair with a known answer: 1.0 module, 24 teeth, each tooth 0.06 thinner than half a pitch, so the
+    # pair has 0.12 of play at the 12 mm pitch radius
+    import involute
+    a, b = involute.gear(24, 1.0, 0.06), Pos(24, 0, 0) * Rot(0, 0, 7.5) * involute.gear(24, 1.0, 0.06)
+    g, _, _ = M.min_gap(a, b)
+    check(near(g, 0.06 * math.cos(math.radians(20)), 0.0005), "min_gap: involute gears with 0.12 backlash", str(g))
+    r = M.turn(a, b, "z", about=(24, 0, 0))
+    play = math.radians(r["+"] + r["-"]) * 12
+    check(near(play, 0.12, 0.002), "turn: involute gears have 0.12 mm of play at the pitch circle", f"{r} = {play:.4f} mm")
 
 
 def _build(path, **changes):

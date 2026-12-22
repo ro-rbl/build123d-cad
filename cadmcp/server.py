@@ -216,21 +216,32 @@ def ray(name: str, origin: list[float], direction: list[float]) -> str:
 
 
 @mcp.tool()
-def fit(a: str, b: str, move_b: list[float] | None = None,
-        directions: list[str] | None = None, limit: float = 10.0) -> str:
-    """Fit check of part b against part a, both in their built (world) positions, b optionally
-    moved by move_b. Returns the volume they share (and the box it is in, if they collide), the
-    smallest gap with the two closest points, and how far b can travel along each direction
-    ('+x','-x','+y','-y','+z','-z'; default -z, +-x, +-y) before it hits a."""
+def fit(a: str, b: str, move_b: list[float] | None = None, rotate_b: list[float] | None = None,
+        about: list[float] | None = None, directions: list[str] | None = None, limit: float = 10.0,
+        turn: str | None = None) -> str:
+    """Fit check of part b against part a, both where they were built. First b can be turned by
+    rotate_b=[rx, ry, rz] degrees (X, then Y, then Z) about the point `about` (default the origin), then
+    moved by move_b. a and b may be the same model, e.g. two equal gears.
+
+    Returns the volume they share (and the box it is in, if they collide), the smallest gap with the two
+    closest points, and how far b can travel along each direction ('+x','-x','+y','-y','+z','-z';
+    default -z, +-x, +-y; [] for none) before it hits a, up to `limit` mm.
+    turn='x'|'y'|'z' also measures how far b can turn each way, in degrees, about that axis through `about`
+    (moved along with b): the play of a gear against its mate, or of a key in its slot. '+' is
+    counter-clockwise looking against the axis; 'free' = all the way round."""
     for n in (a, b):
         if err := _built(n):
             return err
-    dirs = directions or ["-z", "+x", "-x", "+y", "-y"]
-    bad = [d for d in dirs if d not in ("+x", "-x", "+y", "-y", "+z", "-z")]
-    if bad:
+    dirs = ["-z", "+x", "-x", "+y", "-y"] if directions is None else directions
+    if bad := [d for d in dirs if d not in ("+x", "-x", "+y", "-y", "+z", "-z")]:
         return f"unknown directions {bad}; use +x -x +y -y +z -z"
-    return _perceive("fit", {"a": str(_model_dir(a)), "b": str(_model_dir(b)), "move_b": move_b,
-                             "directions": dirs, "limit": limit}, timeout=300)
+    if turn not in (None, "x", "y", "z"):
+        return "turn must be 'x', 'y' or 'z'"
+    for label, v in (("move_b", move_b), ("rotate_b", rotate_b), ("about", about)):
+        if v is not None and len(v) != 3:
+            return f"{label} must be three numbers"
+    return _perceive("fit", {"a": str(_model_dir(a)), "b": str(_model_dir(b)), "move_b": move_b, "rotate_b": rotate_b,
+                             "about": about, "directions": dirs, "limit": limit, "turn": turn}, timeout=300)
 
 
 @mcp.tool()

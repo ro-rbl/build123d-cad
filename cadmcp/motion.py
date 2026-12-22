@@ -1,4 +1,4 @@
-"""How close are two parts, and how far can one move before it touches the other?
+"""How close are two parts, and how far can one move or turn before it touches the other?
 
 The exact distance between two whole solids takes 10 s and more on gear-like parts, so nothing here
 calls it:
@@ -7,6 +7,7 @@ calls it:
   travel   first contact of two surface meshes along a direction (corner on face, face on corner, edge
            on edge). Found on a coarse mesh, measured again on fine meshes of the touching faces, then
            confirmed with the exact overlap just before and just after.
+  turn     the same search in (height, radius, angle) coordinates, where turning is a straight move too
 
 A shape is never changed; all lengths are mm.
 """
@@ -16,7 +17,8 @@ import time
 
 import numpy as np
 
-COARSE, FINE = 0.002, 0.0002   # how far a mesh may be off the true surface
+COARSE, FINE = 0.002, 0.00005  # how far a mesh may be off the true surface
+INSET = 0.005                  # the moving part is made this much slimmer while looking for contacts
 BAND = 0.03                    # contacts this close to the first one are measured again
 CHECK = 0.02                   # the exact overlap is tested this far before and after a contact
 TOUCH = 1e-6                   # mm3: less overlap than this is touching, not colliding
@@ -218,9 +220,70 @@ class _Straight:
         return Pos(*(self.d * t)) * shape
 
 
-def _search(way, a_mesh, b_mesh, start, limit, tol):
+def _wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def _split(L, fid, tol):
+    """Cut triangles, given as (height, x, y) corners, until their edges are straight in (radius, angle) too."""
+    for _ in range(16):
+        P = L[:, :, 1:]
+        Q = P[:, [1, 2, 0]]
+        m = (P + Q) / 2
+        r0, r1, rm = (np.hypot(x[..., 0], x[..., 1]) for x in (P, Q, m))
+        a0, a1, am = (np.arctan2(x[..., 1], x[..., 0]) for x in (P, Q, m))
+        off = np.maximum(np.abs(rm - (r0 + r1) / 2), rm * np.abs(_wrap(am - a0 - _wrap(a1 - a0) / 2)))
+        off[np.linalg.norm(P - Q, axis=2) < 10 * tol] = 0
+        k, bad = off.argmax(1), off.max(1) > tol
+        if not bad.any() or len(L) > 400_000:
+            break
+        i, k = np.nonzero(bad)[0], k[bad]
+        A, B, C = L[i, k], L[i, (k + 1) % 3], L[i, (k + 2) % 3]
+        M = (A + B) / 2
+        L = np.concatenate([L[~bad], np.stack([A, M, C], 1), np.stack([M, B, C], 1)])
+        fid = np.concatenate([fid[~bad], fid[i], fid[i]])
+    return L, fid
+
+
+class _Turn:
+    """Turning about an axis. Angles are measured in mm along the circle of radius `r`, about where the parts
+    can meet, so that tolerances keep their meaning."""
+
+    def __init__(self, axis, about, sign, r):
+        n = "xyz".index(axis)
+        self.M = np.eye(3)[:, [n, (n + 1) % 3, (n + 2) % 3]]  # height, and two directions across the axis
+        self.axis, self.c, self.sign, self.r = axis, np.array(about, float), sign, r
+
+    def along(self, V):
+        d = np.cross(self.M[:, 0] * self.sign, V - self.c)
+        return d / (np.linalg.norm(d, axis=1, keepdims=True) + 1e-12)
+
+    def flat(self, tri, fid, tol, fixed):
+        L = (tri - self.c) @ self.M
+        n = np.cross(L[:, 1] - L[:, 0], L[:, 2] - L[:, 0])
+        keep = np.abs(n[:, 0]) < (1 - 1e-9) * np.linalg.norm(n, axis=1)  # a face square to the axis stops nothing
+        L, fid = _split(L[keep], fid[keep], tol)
+        h, r, a = L[..., 0], np.hypot(L[..., 1], L[..., 2]), np.arctan2(L[..., 2], L[..., 1])
+        for k in range(3):  # a corner on the axis has no angle of its own
+            on = r[:, k] < 1e-9
+            a[on, k] = a[on, (k + 1) % 3]
+        a[:, 1:] = a[:, :1] + _wrap(a[:, 1:] - a[:, :1])
+        w = a * self.sign * self.r
+        P = np.stack([h, r, w] if self.sign > 0 else [r, h, w], axis=2)
+        if not fixed:
+            return P, fid
+        turns = [np.array([0, 0, k * 2 * math.pi * self.r]) for k in (-1, 0, 1)]
+        return np.concatenate([P + t for t in turns]), np.concatenate([fid] * 3)
+
+    def place(self, shape, t):
+        from build123d import Pos, Rot
+        deg = math.degrees(t / self.r) * self.sign
+        return Pos(*self.c) * Rot(*(deg if k == self.axis else 0 for k in "xyz")) * Pos(*-self.c) * shape
+
+
+def _search(way, a_mesh, b_mesh, start, limit, tol, inset):
     V, T, F = b_mesh
-    tb = way.flat(_inset(V, T, way.along(V), 2.5 * tol)[T], F, tol, False)
+    tb = way.flat(_inset(V, T, way.along(V), inset)[T], F, tol, False)
     ta = way.flat(a_mesh[0][a_mesh[1]], a_mesh[2], tol, True)
     return contacts(*tb, *ta, start, limit, 2.5 * tol, BAND)
 
@@ -247,12 +310,12 @@ def _first_touch(way, a, b, limit, base):
 
     free, start = 0.0, -np.inf
     for _ in range(6):
-        found = _search(way, a.coarse, b.coarse, start, limit, COARSE)
+        found = _search(way, a.coarse, b.coarse, start, limit, COARSE, INSET)
         if not found:
             return halve(free, limit) if hit(limit) else None
         w = found[0][0]
         again = _search(way, a.fine({f[2] for f in found[:24]}), b.fine({f[1] for f in found[:24]}),
-                        start, min(limit, w + 2 * BAND), FINE)
+                        start, min(limit, w + 2 * BAND), FINE, FINE / 5)
         if again and abs(again[0][0] - w) <= BAND:
             w = again[0][0]
         if w - CHECK > free and hit(w - CHECK):
@@ -267,6 +330,21 @@ def travel(a, b, direction, limit=10.0, base=None):
     """How far b can move along `direction` before it collides with a. None = free up to `limit`."""
     w = _first_touch(_Straight(direction), _part(a), _part(b), limit, base)
     return None if w is None else round(w, 3) + 0.0
+
+
+def turn(a, b, axis="z", about=(0, 0, 0), base=None):
+    """How far b can turn about an axis through `about` before it hits a, in degrees: {"+": ..., "-": ...}.
+    "+" is counter-clockwise looking against the axis. None = all the way round."""
+    a, b = _part(a), _part(b)
+    base = overlap_volume(a.shape, b.shape) if base is None else base
+    n = "xyz".index(axis)
+    across = [(n + 1) % 3, (n + 2) % 3]
+    r = min(np.linalg.norm(p.coarse[0][:, across] - np.array(about, float)[across], axis=1).max() for p in (a, b))
+    out = {}
+    for name, sign in (("+", 1), ("-", -1)):
+        w = _first_touch(_Turn(axis, about, sign, r), a, b, 2 * math.pi * r, base)
+        out[name] = None if w is None else round(math.degrees(w / r), 3) + 0.0
+    return out
 
 
 # ------------------------------------------------------------------ closest distance
