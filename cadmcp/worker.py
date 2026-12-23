@@ -94,7 +94,7 @@ def inspect_shape(shape):
     if solids:
         try:
             cm = shape.center(center_of=__import__("build123d").CenterOf.MASS)
-            com = [round(cm.X, 3), round(cm.Y, 3), round(cm.Z, 3)]
+            com = [round(c, 3) + 0.0 for c in (cm.X, cm.Y, cm.Z)]  # + 0.0: no -0.0
         except Exception:  # noqa: BLE001, S110 - center of mass is optional; report null
             pass
 
@@ -209,7 +209,7 @@ def _write_assembly(d: Path, parts, extra):
     each = list(reports.values())
     volume = sum(r["volume_mm3"] for r in each)
     count = lambda key: dict(sum((Counter(r[key]) for r in each), Counter()))  # noqa: E731
-    middle = [round(sum(r["volume_mm3"] * r["center_of_mass"][k] for r in each) / volume, 3) for k in range(3)] \
+    middle = [round(sum(r["volume_mm3"] * r["center_of_mass"][k] for r in each) / volume, 3) + 0.0 for k in range(3)] \
         if volume and all(r["center_of_mass"] for r in each) else None
     whole = {"checks": perceive.walls.CHECKS, "parts": list(parts), "pairs": pairs, "bbox_size": size(bb.size), "bbox_min": size(bb.min),
              "bbox_max": size(bb.max), "volume_mm3": round(volume, 3),

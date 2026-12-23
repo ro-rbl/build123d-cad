@@ -59,8 +59,8 @@ tool change that would have fixed it.
 - **Fix:** build into a temp dir and swap in only on success. Otherwise keep the last good outputs and mark them stale.
 
 ### F7. An assembly gets a "something is floating" warning
-- The fit model returns `Compound([base, lid])`, which is two solids on purpose, and the report warns: "2 separate solids ... something is floating or not fused." For an assembly that is noise. The board proxy cannot be shown in the render either, because one `result` gives one colour and no transparency.
-- **Fix:** distinguish parts from bodies (see F4). Render multi-part results in different colours, with an optional transparent part.
+- The fit model returns `Compound([base, lid])`, which is two solids on purpose, and the report warns: "2 separate solids ... something is floating or not fused." For an assembly that is noise. The board proxy cannot be shown in the render either, because one `result` gives one color and no transparency.
+- **Fix:** distinguish parts from bodies (see F4). Render multi-part results in different colors, with an optional transparent part.
 
 ### What worked well
 - Both parts were valid single solids on the first call. The report's cylindrical-feature list confirmed every round feature without a render: standoffs D6.0 × 4.0 at the four drawing positions, pilot holes D2.2 × 5.0, lid pillars D6.0 × 17.5, screw holes D2.9 × 19.5 through, and corner radii R3.3 / R4.15 / R4.45 / R5.3. Those radii are what show the 0.3 mm board clearance and the 0.3 mm rabbet gap at the corners.
@@ -80,7 +80,7 @@ tool change that would have fixed it.
 
 1. **Interference / clearance check plus model-published metrics (F1).** The fit check was the biggest single piece of work: a 90-line harness, a bracket method (move ±(CLR∓0.01) and expect free/hit), and an extra negative-control build just to see that the asserts can fail. The first harness also had a silent hole: `except: return 0.0` would have counted any boolean failure as "no overlap". It was caught on review and fixed in fit build #2. A `check_fit(a, b, directions, clearance)` tool, or a `report` dict surfaced from model code, would make that one call with numbers in the reply.
 2. **Pocket / through-cut recognition in the report (F2) plus a section tool.** 8 wall cutouts and 7 vent slots, the parts of an enclosure most likely to be wrong, could only be checked by pixel arithmetic at about ±0.3 mm. That violates rule 1 in spirit. Listing openings with world-space bboxes would turn this into reading a table.
-3. **Multi-part models with shared parameters (F4, F5, F7).** Duplicating the parameter block cost little this time but is the main risk of drift between parts. The same change also fixes the assembly warning and the single-colour render, and with overrides it gives cheap variants.
+3. **Multi-part models with shared parameters (F4, F5, F7).** Duplicating the parameter block cost little this time but is the main risk of drift between parts. The same change also fixes the assembly warning and the single-color render, and with overrides it gives cheap variants.
 
 Also worth doing, though it saved no time today: atomic rebuilds (F6), and a scale bar or axis triad on renders (F3).
 
@@ -94,7 +94,7 @@ What the new perception tools did on the same Pi enclosure:
 - New friction: **a running MCP client does not pick up new tools.** This session kept the v0.1 server process, so the new tools were exercised through a stdio MCP client script, not this session's own tool list. Needs a reconnect.
 - **The new report also showed a pointless 16 × 0.2 mm notch** on the lid's −x bottom edge (z 8.3–8.5), where the base-only microSD cutout clipped the lid wall. The SD cutout is now base-only. After that, the lid lists only the 3 USB/Ethernet notches, 4 front notches, 7 vents and 4 screw holes.
 - **Review caught two flaws in the first v0.2 code, both fixed with tests.** (1) `travel` bisected after a single check at `limit`, so a part could pass straight through a thin wall and be reported free. It now uses conservative advancement: each step is the current min gap, and a test checks a 1 mm wall at 3 mm. (2) After two failed rebuilds in a row, `model.prev.py` had lost the good source. Now `model.py` always matches the kept outputs and the failing source goes to `model.failed.py`. Tests: 15 → 29.
-- `models/pi4_fit.py` (the v0.1 assert harness) is superseded by `fit(pi4_base, pi4_lid)` and was not rerun on the final geometry.
+- The v0.1 assert harness (`pi4_fit`, `pi4_fit_negative`) is superseded by `fit(pi4_base, pi4_lid)` and was removed.
 
 ## v0.6 follow-up (2026-12-22): what 16 round parts showed
 

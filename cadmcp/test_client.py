@@ -145,6 +145,8 @@ async def group_core(c, tdir):
     check("4x hole" in r and "D3.4" in r, "4 holes D3.4 found", r)
     check("[-24.0, -14.0, 0.0]" in r and "[24.0, 14.0, 0.0]" in r, "hole positions on axis (+-24, +-14)", r)
     check("4x fillet_convex" in r and "R4.0" in r, "4 convex R4 fillets", r)
+    r = txt(await c.call_tool("build", {"name": "middle", "code": "result = Box(60, 40, 5) - Pos(24, 0, 0) * Cylinder(1.7, 5) - Pos(-24, 0, 0) * Cylinder(1.7, 5)"}))
+    check("center of mass [0.0, 0.0, 0.0]" in r, "zero is written 0.0, not -0.0", r)
 
     r = txt(await c.call_tool("build", {"name": "sunk", "code": """
 with BuildPart() as p:

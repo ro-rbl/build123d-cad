@@ -4,9 +4,9 @@
   "display_name": "build123d CAD",
   "version": "0.6.0",
   "description": "Parametric CAD for Claude: build build123d models, read them as exact numbers (holes, openings, walls, fits, printability), check them against requirements, make drawings and animations, export STEP and STL.",
-  "long_description": "Claude writes build123d (Python) models; the server builds them in an isolated process with a timeout and returns a numeric report: size, volume, holes and bosses, every opening through each side with exact bounds, and the thinnest wall. `describe`, `section`, `ray` and `fit` answer geometry questions exactly; `render_views` shows a 4-view sheet. Models run locally as Python on this Mac: only install it if you trust the code Claude writes for you to run here.",
+  "long_description": "Claude writes build123d (Python) models; the server builds them in an isolated process with a timeout and returns a numeric report: size, volume, holes and bosses, every opening through each side with exact bounds, and the thinnest wall. `describe`, `section`, `ray` and `fit` answer geometry questions exactly; `render_views` shows a 4-view sheet. Models run as Python on your Mac, with your rights and without a sandbox: only install it if you trust the code Claude writes for you to run there.",
   "author": {
-    "name": "DDDDDoge"
+    "name": "ro-rbl"
   },
   "license": "MIT",
   "server": {

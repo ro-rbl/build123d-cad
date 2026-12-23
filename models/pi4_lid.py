@@ -8,20 +8,20 @@
 BOARD_L = 85.0            # board length
 BOARD_W = 56.0            # board width
 BOARD_R = 3.0             # board corner radius
-HOLE_INSET = 3.5          # hole centre from left and bottom edge
+HOLE_INSET = 3.5          # hole center from left and bottom edge
 HOLE_DX = 58.0            # hole spacing along x
 HOLE_DY = 49.0            # hole spacing along y
 PAD_D = 6.0               # keep-out pad diameter around each hole
-USBC_X = 3.5 + 7.7                # 11.2  USB-C power centre
+USBC_X = 3.5 + 7.7                # 11.2  USB-C power center
 HDMI0_X = USBC_X + 14.8           # 26.0  micro-HDMI 0
 HDMI1_X = HDMI0_X + 13.5          # 39.5  micro-HDMI 1
 AUDIO_X = HDMI1_X + 7.0 + 7.5     # 54.0  3.5 mm audio
-USB2_Y = 9.0              # USB 2.0 stack centre
-USB3_Y = 27.0             # USB 3.0 stack centre
-ETH_Y = 45.75             # Ethernet centre
+USB2_Y = 9.0              # USB 2.0 stack center
+USB3_Y = 27.0             # USB 3.0 stack center
+ETH_Y = 45.75             # Ethernet center
 Z_USB = 16.0              # component heights above PCB top (Z= labels)
 Z_ETH = 13.5
-SOC_X = 3.5 + 25.75       # 29.25 SoC (CPU) centre
+SOC_X = 3.5 + 25.75       # 29.25 SoC (CPU) center
 SOC_Y = 32.5
 # ASSUMED (not printed on the drawing):
 PCB_T = 1.5               # PCB thickness
