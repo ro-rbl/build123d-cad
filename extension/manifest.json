@@ -2,8 +2,8 @@
   "manifest_version": "0.2",
   "name": "build123d-cad",
   "display_name": "build123d CAD",
-  "version": "0.5.0",
-  "description": "Parametric CAD for Claude: build build123d models, import STEP/STL parts, read them as exact numbers (openings, wall thickness, sections, rays, part fit), render views, export STEP and STL.",
+  "version": "0.6.0",
+  "description": "Parametric CAD for Claude: build build123d models, read them as exact numbers (holes, openings, walls, fits, printability), check them against requirements, make drawings and animations, export STEP and STL.",
   "long_description": "Claude writes build123d (Python) models; the server builds them in an isolated process with a timeout and returns a numeric report: size, volume, holes and bosses, every opening through each side with exact bounds, and the thinnest wall. `describe`, `section`, `ray` and `fit` answer geometry questions exactly; `render_views` shows a 4-view sheet. Models run locally as Python on this Mac: only install it if you trust the code Claude writes for you to run here.",
   "author": {
     "name": "DDDDDoge"
@@ -48,7 +48,11 @@
   "tools": [
     {
       "name": "build",
-      "description": "Build a build123d model and return a numeric report; exports STEP and STL."
+      "description": "Build a build123d model (one or several parts) and return a numeric report; exports STEP and STL."
+    },
+    {
+      "name": "check",
+      "description": "Check a model against stated requirements, now and on every rebuild."
     },
     {
       "name": "import_model",
@@ -68,7 +72,11 @@
     },
     {
       "name": "fit",
-      "description": "Interference, minimum gap and free travel between two parts."
+      "description": "Two parts against each other: overlap, smallest gap, free travel and free turn."
+    },
+    {
+      "name": "printability",
+      "description": "Overhangs, bridges and the best way up for 3D printing."
     },
     {
       "name": "render_views",
@@ -92,7 +100,7 @@
     },
     {
       "name": "drawing",
-      "description": "Dimensioned 2D drawing (SVG/PDF/PNG)."
+      "description": "Dimensioned 2D drawing with sections (SVG, PDF, PNG)."
     },
     {
       "name": "animate",

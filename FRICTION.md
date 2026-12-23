@@ -95,3 +95,23 @@ What the new perception tools did on the same Pi enclosure:
 - **The new report also showed a pointless 16 × 0.2 mm notch** on the lid's −x bottom edge (z 8.3–8.5), where the base-only microSD cutout clipped the lid wall. The SD cutout is now base-only. After that, the lid lists only the 3 USB/Ethernet notches, 4 front notches, 7 vents and 4 screw holes.
 - **Review caught two flaws in the first v0.2 code, both fixed with tests.** (1) `travel` bisected after a single check at `limit`, so a part could pass straight through a thin wall and be reported free. It now uses conservative advancement: each step is the current min gap, and a test checks a 1 mm wall at 3 mm. (2) After two failed rebuilds in a row, `model.prev.py` had lost the good source. Now `model.py` always matches the kept outputs and the failing source goes to `model.failed.py`. Tests: 15 → 29.
 - `models/pi4_fit.py` (the v0.1 assert harness) is superseded by `fit(pi4_base, pi4_lid)` and was not rerun on the final geometry.
+
+## v0.6 follow-up (2026-12-22): what 16 round parts showed
+
+A second project (gears, a moire disc, axles and clips) used v0.5. Boxes had hidden most of these faults; round parts did not.
+
+| What went wrong | Example | Now |
+|---|---|---|
+| The thinnest wall skipped curved faces | moire disc: 1.6 mm reported, 0.5 mm true | every face is measured; an edge sharper than 40° is listed on its own line |
+| Corners of the bounding box around a round part were listed as notches | 4 of the 10 "openings" of a gear | the part's own outline is the reference, not its box |
+| A failed re-import deleted the good source file | | the old file is set aside, and put back if the new one does not build |
+| Messages of the CAD engine hid the real error | "Worker produced no result", also for good STEP files with one bad reference | the engine writes elsewhere; its error lines are shown after a failure |
+| `fit` never finished on two gears | no answer after 312 s | 4 to 12 s. Play measured on the four real gear pairs: 0.0800, 0.1202, 0.1600 and 0.2002 mm, designed 0.08, 0.12, 0.16 and 0.20 |
+| A hole that another CAD program had saved as two halves was called a fillet | | halves are joined first |
+
+What it means for the entries above: F1, F2 and F4 to F9 are closed: `fit`, `check`, openings, several parts per model, `params`, `printability`, and `inspect` now gives the last error. F3 is closed by `drawing` and `render_labeled`: `render_views` itself still has no scale bar.
+
+F9 was worse than noted. Not only `get_source` but every reply reached the agent as one JSON string, all line breaks written as `\n`. All tools answer in plain text now.
+
+Lessons for tests: every fault above passed 53 checks, because all test parts were made of boxes and full cylinders. The new checks use tapers, grooves, tubes, gears and split holes, with expected values from the geometry and never from the tool's own output.
+
