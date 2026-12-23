@@ -111,7 +111,7 @@ A second project (gears, a moire disc, axles and clips) used v0.5. Boxes had hid
 
 What it means for the entries above: F1, F2 and F4 to F9 are closed: `fit`, `check`, openings, several parts per model, `params`, `printability`, and `inspect` now gives the last error. F3 is closed by `drawing` and `render_labeled`: `render_views` itself still has no scale bar.
 
-F9 was worse than noted. Not only `get_source` but every reply reached the agent as one JSON string, all line breaks written as `\n`. All tools answer in plain text now.
+F9 was worse than noted. Not only `get_source` but every reply without a picture (11 of 15 tools) reached the agent as one JSON string, all line breaks written as `\n`. All tools answer in plain text now.
 
 Lessons for tests: every fault above passed 53 checks, because all test parts were made of boxes and full cylinders. The new checks use tapers, grooves, tubes, gears and split holes, with expected values from the geometry and never from the tool's own output.
 

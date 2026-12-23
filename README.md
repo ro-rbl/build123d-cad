@@ -24,7 +24,7 @@ Models live in `$CAD_MODELS_DIR` (default `cad_models/` in the repo root, git-ig
 ## Setup and test
 ```bash
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python cadmcp/test_client.py           # all 271 checks, two groups at a time, 2 to 5 minutes
+.venv/bin/python cadmcp/test_client.py           # all 281 checks, two groups at a time, 2 to 5 minutes
 .venv/bin/python cadmcp/test_client.py fit walls # only some groups
 ```
 The tests use temporary folders and never touch your models.
