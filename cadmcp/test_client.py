@@ -194,6 +194,9 @@ result = p.part"""}))
     r = txt(await c.call_tool("list_models", {}))
     print(r)
     check("plate: built" in r and "typo: not built" in r, "list_models statuses", r)
+    log = [json.loads(x) for x in (tdir / "typo" / "history.jsonl").read_text().splitlines()]
+    check([x["ok"] for x in log] == [False] and log[0]["seconds"] > 0 and "NameError" in log[0]["error"],
+          "every build is logged with its result and time", str(log))
 
 
 async def group_perceive(c, tdir):
@@ -399,6 +402,9 @@ async def group_assembly(c, tdir):
     check("box: built, 2 parts: tray, lid" in r, "assembly: listed with its parts", r)
     r = txt(await c.call_tool("check", {"name": "box/lid", "rules": {"size": [35.4, None, None], "wall": 3}}))
     check(r.startswith("all 2 requirements met"), "assembly: requirements for one part", r)
+    r = txt(await c.call_tool("check", {"name": "box/lid", "rules": {"fits": [{"with": "tray", "gap": 0.3}, {"with": "box/tray", "gap": 0.3}]}}))
+    check(r.startswith("all 4 requirements met"), "assembly: a part can name its neighbour with or without the model", r)
+    await c.call_tool("check", {"name": "box/lid", "rules": {"size": [35.4, None, None], "wall": 3}})
     r = txt(await c.call_tool("build", {"name": "box", "params": {"CLR": 0.5}}))
     check("box/lid" in r and "requirements: 1 of 2 met" in r and "tray + lid: no overlap, 0.5 mm apart" in r,
           "assembly: a rebuild measures them again", r)

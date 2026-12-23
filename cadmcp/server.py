@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
@@ -291,7 +292,8 @@ def check(name: str, rules: dict | None = None) -> str:
       "openings": [{"side": "+x", "size": [15, 3], "count": 2, "at": [[9, 6.5], ...]}]   "at" = centres
       "report": {"backlash_mm": 0.12}   numbers the model publishes in its own `report`
       "print": {"up": "-z"}             prints that way up without supports; also max_overhang, max_bridge, nozzle
-      "fits": [{"with": "base", "gap": 0.3, "travel": {"-z": 0.3}}]   this part against another; also move, rotate,
+      "fits": [{"with": "base", "gap": 0.3, "travel": {"-z": 0.3}}]   this part against another model, or another
+               part of the same one; also move, rotate,
                about, overlap, turn {"axis": "z", "total": [0.3, 0.8]} (degrees, both ways together)"""
     if err := _built(name, one_part=True):
         return err
@@ -429,7 +431,11 @@ def _build_src(name: str, src: str, timeout_s: int) -> tuple[bool, str]:
     for f in outputs:
         if (d / f).exists():
             (d / f).replace(keep / f)
+    began = time.time()
     r = _run_worker(["build", str(d)], timeout_s)
+    entry = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "ok": bool(r.get("ok")), "seconds": round(time.time() - began, 1)}
+    with (d / "history.jsonl").open("a") as log:  # one line per build: how many it took, and how long
+        log.write(json.dumps(entry | ({} if r.get("ok") else {"error": str(r.get("error"))[:200]})) + "\n")
     text = _fmt_report(name, r)
     if not r.get("ok"):
         restored = [f for f in outputs if (keep / f).exists()]

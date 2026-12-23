@@ -220,17 +220,9 @@ VIEWS = [  # name, direction from object to camera, up hint, axis labels
 
 
 def tessellate_by_face(shape, tol):
-    verts, tris, fids = [], [], []
-    off = 0
-    for i, f in enumerate(shape.faces()):
-        v, t = f.tessellate(tol, 0.3)
-        if not t:
-            continue
-        verts.extend((p.X, p.Y, p.Z) for p in v)
-        tris.extend((a + off, b + off, c + off) for a, b, c in t)
-        fids.extend([i] * len(t))
-        off += len(v)
-    return np.array(verts, float), np.array(tris, int), np.array(fids, int)
+    """Corners, triangles and the face number of each triangle; `tol` in mm."""
+    from motion import mesh
+    return mesh(list(enumerate(shape.faces())), tol, whole=shape)
 
 
 PART_COLORS = [(0.50, 0.68, 0.92), (1.00, 0.45, 0.16), (0.45, 0.78, 0.50), (0.80, 0.60, 0.90),
@@ -438,6 +430,9 @@ def cmd_perceive(mode, args):
                 return {"ok": False, "error": str(e)}
 
         def partner(name):
+            own = d.parent / name  # a part names the other parts of its model without the model's name
+            if d.parent.name == "parts" and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) and (own / "model.step").exists():
+                return _load(own)
             other = _model(_root(d), name)
             return other and _load(other)
         met, of, lines = rules.run(wanted, _report(d, shape), shape, partner)
