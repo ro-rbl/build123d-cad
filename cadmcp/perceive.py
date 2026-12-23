@@ -10,7 +10,7 @@ All lengths in mm. Everything returns plain JSON-able data.
 """
 import math
 
-from build123d import Axis, Face, Plane, Pos, Rectangle, Vector, Wire
+from build123d import Axis, Face, Plane, Pos, Rectangle, Rot, Vector, Wire
 
 import walls
 
@@ -196,6 +196,19 @@ def ray(shape, origin, direction):
 
 
 # ------------------------------------------------------------------ pairs
+UNSURE_GAP = "not every pair of faces could be measured in time: the true gap may be smaller"
+
+
+def placed(shape, move=None, rotate=None, about=None):
+    """Part b of a fit, turned about a point and then moved. Returns that point too: it moves along."""
+    about, move = about or (0, 0, 0), move or (0, 0, 0)
+    if rotate:
+        shape = Pos(*about) * Rot(*rotate) * Pos(*(-c for c in about)) * shape
+    if any(move):
+        shape = Pos(*move) * shape
+    return shape, [p + m for p, m in zip(about, move)]
+
+
 def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0, turn=None, about=(0, 0, 0)):
     """Seated check for b on a: shared volume, smallest gap and where it is, free travel per direction, and
     how far b can turn about the axis `turn` ('x', 'y' or 'z') through the point `about`."""
@@ -218,7 +231,7 @@ def fit(a, b, directions=("-z", "+x", "-x", "+y", "-y"), limit=10.0, turn=None, 
     g, p, q, sure = motion.min_gap(pa, pb)
     out = {"interference_mm3": round(v, 4), "min_gap": g, "gap_at": [p, q], "travel": {}}
     if not sure:
-        out["gap_note"] = "not every pair of faces could be measured in time: the true gap may be smaller"
+        out["gap_note"] = UNSURE_GAP
     for name in directions:
         t = motion.travel(pa, pb, DIRS[name], limit, v, slow)
         out["travel"][name] = t if t is not None else f"> {limit}"

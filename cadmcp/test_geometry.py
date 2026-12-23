@@ -321,6 +321,27 @@ def requirements(check):
     met, of, text = run({"fits": [{"with": "cup", "move": [0.6, 0, 0]}, {"with": "saucer"}]}, facts(lid), lid, load)
     check(met == 0 and "overlap: 7.8 mm3" in text and "no built model 'saucer'" in text, "rules: a collision and a missing partner fail", text)
 
+    # a 4.0 square bar in a 4.2 square hole, 30 mm from the origin: it turns where it is, not about the origin
+    bar, hole = Box(4, 4, 8), Pos(30, 0, 0) * (Box(20, 20, 6) - Box(4.2, 4.2, 6))
+    both = 2 * (math.degrees(math.asin(2.1 / (2 * math.sqrt(2)))) - 45)
+    turn = {"axis": "z", "total": [both - 0.02, both + 0.02]}
+    met, of, text = run({"fits": [{"with": "hole", "move": [30, 0, 0], "turn": turn}]}, facts(bar), bar, {"hole": hole}.get)
+    check((met, of) == (2, 2), "rules: a moved part turns about its new place", text)
+    there = Pos(30, 0, 0) * bar
+    met, of, text = run({"fits": [{"with": "hole", "about": [30, 0, 0], "turn": turn}]}, facts(there), there, {"hole": hole}.get)
+    check((met, of) == (2, 2), "rules: or about the point it is given", text)
+
+    import motion
+    real = motion.min_gap
+    motion.min_gap = lambda a, b: (*real(a, b)[:3], False)  # as if the time had run out
+    try:
+        met, of, text = run({"fits": [{"with": "cup", "gap": 0.5}]}, facts(lid), lid, load)
+    finally:
+        motion.min_gap = real
+    check((met, of) == (1, 2) and "in time" in text, "rules: a gap that was not fully measured does not pass", text)
+    met, of, text = run({"holes": [{"d": 3.4}], "shafts": [{"d": 16, "axis": "z"}]}, p)
+    check((met, of) == (2, 2), "rules: a hole that only has to be there is a requirement too", text)
+
     met, of, text = run({"print": {"up": "+z"}}, p, plate)
     check((met, of) == (1, 1), "rules: printable without supports, boss up", text)
     met, of, text = run({"print": {"up": "-z"}}, p, plate)

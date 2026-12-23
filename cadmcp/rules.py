@@ -157,9 +157,9 @@ def _rounds(sheet, items, features, kind, word, length):
             hits = [f for f in hits if abs(f["axis"]["xyz".index(i["axis"])]) > 0.999]
             what += f" along {i['axis']}"
         n = sum(f["count"] for f in hits)
-        if "count" in i or not n:
+        if "count" in i or not n or set(i) <= {"d", "axis"}:
             have = "" if n else f" (this part has {_have(features, kind)})"
-            sheet.add(n == i.get("count", -1), what, f"{n}{have}", i.get("count", "at least 1"))
+            sheet.add(n == i["count"] if "count" in i else n > 0, what, f"{n}{have}", i.get("count", "at least 1"))
         if not n:
             continue
         for f in hits:
@@ -240,17 +240,20 @@ def run(rules, report, shape=None, load=None):
 
 
 def _fit(s, i, shape, load):
-    from perceive import fit
+    from perceive import fit, placed
     what, other = f"fit with {i['with']}", load(i["with"])
     if other is None:
         s.add(False, what, f"no built model '{i['with']}'")
         return
     travel, turn = i.get("travel") or {}, i.get("turn") or {}
-    r = fit(other, _placed(shape, i), directions=tuple(travel), turn=turn.get("axis"))
+    b, about = placed(shape, i.get("move"), i.get("rotate"), i.get("about"))
+    r = fit(other, b, directions=tuple(travel), turn=turn.get("axis"), about=about)
     want = i.get("overlap", 0)
     s.add(_spec(want, 1e-4)[0] <= r["interference_mm3"] <= _spec(want, 1e-4)[1], f"{what}, overlap",
           f"{r['interference_mm3']} mm3" + (f" in {r['overlap_box']}" if r.get("overlap_box") else ""), f"{_spec(want, 0)[2]}")
-    if "gap" in i:
+    if "gap" in i and r.get("gap_note"):
+        s.add(False, f"{what}, gap", f"{r['min_gap']}, but {r['gap_note']}", _spec(i["gap"], 0)[2])
+    elif "gap" in i:
         s.number(f"{what}, gap", r["min_gap"], i["gap"])
     for d, want in travel.items():
         got = r["travel"][d]
@@ -258,13 +261,3 @@ def _fit(s, i, shape, load):
     if turn:
         got = [math.inf if x == "free" else x for x in r["turn"].values()]
         s.number(f"{what}, turn about {turn['axis']} (both ways, deg)", round(sum(got), 3), turn["total"])
-
-
-def _placed(shape, i):
-    from build123d import Pos, Rot
-    about, move = i.get("about") or [0, 0, 0], i.get("move") or [0, 0, 0]
-    if i.get("rotate"):
-        shape = Pos(*about) * Rot(*i["rotate"]) * Pos(*(-c for c in about)) * shape
-    if any(move):
-        shape = Pos(*move) * shape
-    return shape

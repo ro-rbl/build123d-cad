@@ -116,7 +116,7 @@ def _fmt_assembly(name: str, r: dict) -> str:
     for p in r["pairs"]:
         how = f"OVERLAP of {p['overlap_mm3']} mm3" if p["overlap_mm3"] > 1e-4 else \
             "touching" if p["gap"] == 0 else f"no overlap, {p['gap']:g} mm apart"
-        out.append(f"  {p['a']} + {p['b']}: {how}")
+        out.append(f"  {p['a']} + {p['b']}: {how}" + (f" ({p['note']})" if p.get("note") else ""))
     if any(p["overlap_mm3"] > 1e-4 for p in r["pairs"]):
         out.append(f"  call fit with \"{name}/<part>\" names to see where")
     if r.get("model_report"):
@@ -449,6 +449,8 @@ def _build_src(name: str, src: str, timeout_s: int) -> tuple[bool, str]:
         log.write(json.dumps(entry | ({} if r.get("ok") else {"error": str(r.get("error"))[:200]})) + "\n")
     text = _fmt_report(name, r)
     if not r.get("ok"):
+        for f in outputs:  # what it had already written when it failed
+            shutil.rmtree(d / f) if (d / f).is_dir() else (d / f).unlink(missing_ok=True)
         restored = [f for f in outputs if (keep / f).exists()]
         for f in restored:
             (keep / f).replace(d / f)

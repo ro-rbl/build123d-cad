@@ -295,6 +295,8 @@ async def group_check(c, tdir):
     r = await run("plate", {"color": "red"})
     check("unknown rule color" in r and "holes" in r and not (tdir / "plate" / "rules.json").exists(),
           "check: an unknown rule lists the known ones and saves nothing", r)
+    r = await run("cup", {"size": [None, None, None]})
+    check("nothing" in r and not (tdir / "cup" / "rules.json").exists(), "check: rules that check nothing are refused", r)
     r = await run("plate", {"size": [60, 40, 15], "wall": 4.3, "holes": [{"d": 3.4, "count": 4, "through": True}]})
     check(r.startswith("all 6 requirements met") and "FAIL" not in r, "check: a part that meets everything", r)
     r = txt(await c.call_tool("build", {"name": "plate", "code": PLATE.replace("L, W, T = 60, 40, 5", "L, W, T = 60, 40, 4")}))
@@ -446,6 +448,30 @@ async def group_assembly(c, tdir):
     check("part of" in r, "assembly: a part is changed by rebuilding its model", r)
     r = txt(await c.call_tool("build", {"name": "box", "code": "result = Box(5, 5, 5)"}))
     check("No built model" in txt(await c.call_tool("describe", {"name": "box/lid"})), "assembly: old parts are gone after a one-part rebuild", r)
+
+
+async def group_assembly_late(c, tdir):
+    """A model with several parts whose build fails, or runs short of time, after its parts were written."""
+    parts = "result = {'tray': tray, 'lid': lid}\n"
+    await c.call_tool("build", {"name": "box", "code": TRAY + parts})
+    whole = json.loads((tdir / "box" / "inspect.json").read_text())
+    # what a server from before v0.6 prints; by symmetry the whole balances at x = 20, y = 15
+    old = {"valid", "solids", "bbox_size", "bbox_min", "bbox_max", "volume_mm3", "area_mm2", "center_of_mass", "counts", "face_types"}
+    check(old <= set(whole) and whole["solids"] == 2 and whole["center_of_mass"][:2] == [20.0, 15.0] and whole["face_types"] == {"PLANE": 17},
+          "assembly: a server from before v0.6 can print the report", str({k: whole.get(k, "missing") for k in old}))
+    late = TRAY + "import motion\nmotion.overlap_volume = None\n" + parts
+    r = txt(await c.call_tool("build", {"name": "box", "code": late}))
+    lid = txt(await c.call_tool("inspect", {"name": "box/lid"}))
+    check("kept" in r and "OK 'box/lid'" in lid and "overlap_volume" not in txt(await c.call_tool("get_source", {"name": "box"})),
+          "assembly: a rebuild that fails late keeps the last good model", r)
+    r = txt(await c.call_tool("describe", {"name": "box/tray"}))
+    check('"envelope"' in r, "assembly: and its parts still work", r)
+    r = txt(await c.call_tool("build", {"name": "late", "code": late}))
+    seen = txt(await c.call_tool("describe", {"name": "late/lid"})) + txt(await c.call_tool("describe", {"name": "late"}))
+    check("BUILD FAILED" in r and seen.count("No built model") == 2, "assembly: a first build that fails late leaves nothing half-built", r + seen)
+    r = txt(await c.call_tool("build", {"name": "hurried", "code": TRAY + "import motion\nreal = motion.min_gap\n"
+                                        "motion.min_gap = lambda a, b: (*real(a, b)[:3], False)\n" + parts}))
+    check("0.3 mm apart" in r and "in time" in r, "assembly: says when a gap could not be fully measured", r)
 
 
 async def group_assembly_seen(c, tdir):

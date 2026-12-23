@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import traceback
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -196,7 +197,8 @@ def _write_assembly(d: Path, parts, extra):
     pairs = []
     for a, b in itertools.combinations(parts, 2):
         v = motion.overlap_volume(parts[a], parts[b])
-        pairs.append({"a": a, "b": b, "overlap_mm3": round(v, 4), "gap": motion.min_gap(parts[a], parts[b])[0] if v <= 1e-4 else 0.0})
+        gap, _, _, sure = motion.min_gap(parts[a], parts[b]) if v <= 1e-4 else (0.0, None, None, True)
+        pairs.append({"a": a, "b": b, "overlap_mm3": round(v, 4), "gap": gap} | ({} if sure else {"note": perceive.UNSURE_GAP}))
     for k, s in parts.items():
         s.label = k
     whole = Compound(label=d.name, children=list(parts.values()))
@@ -204,8 +206,16 @@ def _write_assembly(d: Path, parts, extra):
     export_step(whole, str(d / "model.step"))
     export_stl(whole, str(d / "model.stl"))
     size = lambda v: [round(c, 3) + 0.0 for c in (v.X, v.Y, v.Z)]  # noqa: E731
+    each = list(reports.values())
+    volume = sum(r["volume_mm3"] for r in each)
+    count = lambda key: dict(sum((Counter(r[key]) for r in each), Counter()))  # noqa: E731
+    middle = [round(sum(r["volume_mm3"] * r["center_of_mass"][k] for r in each) / volume, 3) for k in range(3)] \
+        if volume and all(r["center_of_mass"] for r in each) else None
     whole = {"checks": perceive.walls.CHECKS, "parts": list(parts), "pairs": pairs, "bbox_size": size(bb.size), "bbox_min": size(bb.min),
-             "bbox_max": size(bb.max), "volume_mm3": round(sum(r["volume_mm3"] for r in reports.values()), 3)} | extra
+             "bbox_max": size(bb.max), "volume_mm3": round(volume, 3),
+             # servers from before v0.6 print these as well
+             "valid": all(r["valid"] for r in each), "solids": sum(r["solids"] for r in each), "center_of_mass": middle,
+             "area_mm2": round(sum(r["area_mm2"] for r in each), 3), "counts": count("counts"), "face_types": count("face_types")} | extra
     (d / "inspect.json").write_text(json.dumps(whole, indent=1))
     return whole | {"reports": reports, "files": {"step": str(d / "model.step"), "stl": str(d / "model.stl")}}
 
@@ -443,6 +453,8 @@ def cmd_perceive(mode, args):
             other = _model(_root(d), name)
             return other and _load(other)
         met, of, lines = rules.run(wanted, _report(d, shape), shape, partner)
+        if not of:
+            return {"ok": False, "error": "there is nothing to check in these rules"}
         if a.get("rules") is not None:
             saved.write_text(json.dumps(wanted, indent=1))
         return {"ok": True, "met": met, "of": of, "lines": lines}
@@ -453,15 +465,8 @@ def cmd_perceive(mode, args):
     if mode == "ray":
         return {"ok": True, **perceive.ray(_load(Path(a["dir"])), a["origin"], a["direction"])}
     if mode == "fit":
-        from build123d import Pos, Rot
-        sa, sb = _load(Path(a["a"])), _load(Path(a["b"]))
-        about, move = a.get("about") or [0, 0, 0], a.get("move_b") or [0, 0, 0]
-        if a.get("rotate_b"):  # about the given point, before the move
-            sb = Pos(*about) * Rot(*a["rotate_b"]) * Pos(*(-c for c in about)) * sb
-        if any(move):
-            sb = Pos(*move) * sb
-        return {"ok": True, **perceive.fit(sa, sb, tuple(a["directions"]), float(a["limit"]), a.get("turn"),
-                                           [x + y for x, y in zip(about, move)])}
+        sb, about = perceive.placed(_load(Path(a["b"])), a.get("move_b"), a.get("rotate_b"), a.get("about"))
+        return {"ok": True, **perceive.fit(_load(Path(a["a"])), sb, tuple(a["directions"]), float(a["limit"]), a.get("turn"), about)}
     raise ValueError(f"unknown mode {mode}")
 
 
