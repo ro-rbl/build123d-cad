@@ -5,7 +5,7 @@ modes
   explode    each part slides along its own `move` vector and back (ping-pong), others hold still
   section    a cut plane sweeps through the part along `axis`; the cut face is drawn orange
 
-Every frame uses the same scale and centre, so nothing zooms or jitters. Label boxes are laid out
+Every frame uses the same scale and center, so nothing zooms or jitters. Label boxes are laid out
 once in the side margins and stay put; only their leader lines follow the points, and a leader
 turns dashed while its point is hidden. Output: GIF (always), MP4 (if ffmpeg is on PATH), and a
 keyframe strip PNG so an agent can check the motion without playing the file.
@@ -19,7 +19,7 @@ import numpy as np
 
 from annotate import COLORS, _font, _line, auto_labels, camera, label_text
 from callouts import picture_text, picture_width
-from worker import PART_COLORS, rasterize, tessellate_by_face
+from worker import PART_COLORS, part_ink, rasterize, tessellate_by_face
 
 CUT_COLOR = (1.0, 0.42, 0.10)
 ISO_EL = math.asin(1 / math.sqrt(3))  # elevation of the (1,-1,1) iso view
@@ -187,13 +187,13 @@ def run(mode, parts, out_dir: Path, view_dir=(1, -1, 1), frames=36, labels=None,
         sheet.paste(Image.fromarray(img), (margin, head))
         dr = ImageDraw.Draw(sheet)
         cap = {"turntable": f"turntable  {round(360 * i / frames)} deg",
-               "explode": f"explode  {round(100 * _explode_t(i, frames))}%   (grey label = point hidden)",
+               "explode": f"explode  {round(100 * _explode_t(i, frames))}%   (gray label = point hidden)",
                "section": f"section along {axis}  cut at {axis} = {cut:.2f}" if cut is not None else ""}[mode]
         dr.text((8, 4), f"{names[0]}   {cap}", fill=(0, 0, 0), font=font)
         row = []
         for j, side, box in boxes:
             text, pt, k = labs[j]
-            col = COLORS[j % len(COLORS)]
+            col = part_ink(k) if len(parts) > 1 else COLORS[j % len(COLORS)]
             p = pt + offs[k]
             sx, sy, dep = project(p, d)
             x, y = int(sx), int(sy)
@@ -203,7 +203,7 @@ def run(mode, parts, out_dir: Path, view_dir=(1, -1, 1), frames=36, labels=None,
                 kk = "xyz".index(axis)
                 if (d[kk] < 0 and p[kk] < cut - 1e-6) or (d[kk] >= 0 and p[kk] > cut + 1e-6):
                     vis = False  # the point has been cut away in this frame
-            # a hidden point: grey the box, no leader (lines across the part are unreadable)
+            # a hidden point: gray the box, no leader (lines across the part are unreadable)
             dr.rectangle(box, fill=(255, 255, 255), outline=col if vis else (200, 200, 200), width=2)
             picture_text(dr, (box[0] + pad, box[1] + pad - 1), text, fs, _font, (20, 20, 20) if vis else (170, 170, 170))
             if vis:

@@ -141,7 +141,7 @@ def _plain_view(shape, name, report, lo, hi, dims, holes, openings):
             x, y = max(at, key=lambda p: (p[0], p[1]))
             text = hole_note(f) if f["type"] == "hole" else shaft_note(f)
             notes.append((y, (x + 0.7 * f["diameter"] / 2, y + 0.7 * f["diameter"] / 2), text))
-            dims.append({"view": name, "note": text, "at": f["at"][0]})
+            dims.append({"view": name, "callout": text, "at": f["at"][0]})
     if openings:
         from annotate import alike
         found = [o for o in ((report.get("openings_by_side") or {}).get(side) or {}).get("openings", []) if o["kind"] != "open side"]
@@ -268,7 +268,7 @@ def _section(shape, axis, at, letter, lo, hi):
         lines += _hatch(loops)
     for p, q in lines:
         v.line([(p[0] - a0, p[1] - b0), (q[0] - a0, q[1] - b0)], "hatch")
-    w, h = hi[ia] - lo[ia], hi[ib] - lo[ib]
+    w = hi[ia] - lo[ia]
     v.text(w / 2, -6, f"SECTION {letter}-{letter}", 3.5)
     v.text(w / 2, -10, f"{axis.upper()} = {at:g}", 2.6, ink="small")
     world = [((sa * p[0], sb * p[1]), (sa * q[0], sb * q[1])) for p, q in lines]
@@ -321,6 +321,8 @@ def draw(shape, out_dir: Path, report, views=None, title=None, openings=True, ho
     views = list(views or ["front", "top", "right"])
     if unknown := [v for v in views if v not in VIEWS]:
         raise ValueError(f"unknown views {unknown}; views are {', '.join(VIEWS)}")
+    if len(sections or []) > 8:
+        raise ValueError("at most 8 sections on one drawing")
     bb = shape.bounding_box()
     lo, hi = [bb.min.X, bb.min.Y, bb.min.Z], [bb.max.X, bb.max.Y, bb.max.Z]
     dims, cells, plain, cuts = [], {}, {}, []

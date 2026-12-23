@@ -1,7 +1,7 @@
 """Plain involute gear, only for the tests: a shape whose play is known from its own dimensions."""
 import math
 
-from build123d import Polyline, Spline, Vector, extrude, make_face
+from build123d import Polyline, Spline, extrude, make_face
 
 
 def gear(teeth, module, thinned, width=4.0, pressure=20.0):

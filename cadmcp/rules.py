@@ -13,6 +13,7 @@ ITEMS = {
     "fits": {"with", "move", "rotate", "about", "overlap", "gap", "travel", "turn"},
 }
 PRINT = {"up", "max_overhang", "max_bridge", "nozzle"}
+SIDES = ("+x", "-x", "+y", "-y", "+z", "-z")
 KNOWN = {"valid", "solids", "size", "min", "max", "volume", "wall", "sharp_edges", "report", "print", "tol", *ITEMS}
 # diameters in mm. clearance: ISO 273, fine to coarse. tapped: the usual tapping drill, for metal.
 SCREWS = {
@@ -38,6 +39,9 @@ def validate(rules):
         for i in items:
             if extra := sorted(set(i) - keys):
                 raise ValueError(f"unknown key {', '.join(extra)} in {kind}; use {', '.join(sorted(keys))}")
+    for kind, like in (("print", '{"up": "-z"}'), ("report", '{"mass_g": [10, 12]}')):
+        if not isinstance(rules.get(kind, {}), dict):
+            raise ValueError(f"{kind} must be an object, like {like}")
     if extra := sorted(set(rules.get("print", {})) - PRINT):
         raise ValueError(f"unknown key {', '.join(extra)} in print; use {', '.join(sorted(PRINT))}")
     for key, need in (("holes", "d"), ("shafts", "d"), ("screws", "size"), ("openings", "side"), ("fits", "with")):
@@ -49,6 +53,38 @@ def validate(rules):
             raise ValueError(f"screws use must be one of {', '.join(SCREWS)}")
         if i["size"] not in SCREWS[use]:
             raise ValueError(f"no {use} diameter for {i['size']}; known: {', '.join(SCREWS[use])}")
+    _values(rules)
+
+
+def _values(rules):
+    """The same for the values: a wrong one must not reach the agent as a crash."""
+    def need(ok, why):
+        if not ok:
+            raise ValueError(why)
+    are = lambda x, n: isinstance(x, (list, tuple)) and len(x) == n  # noqa: E731
+    numbers = [rules.get("volume"), rules.get("wall")]
+    for key in ("size", "min", "max"):
+        need(are(rules.get(key, [None] * 3), 3), f"{key} must be three values, for x, y and z (null = not checked)")
+        numbers += rules.get(key, [])
+    for kind in ITEMS:
+        for i in rules.get(kind, []):
+            numbers += [i.get(k) for k in ("d", "depth", "height", "counterbore", "countersink", "gap", "overlap")]
+            at = i.get("at", [])
+            need(isinstance(at, list) and all(isinstance(p, (list, tuple)) for p in at),
+                 f"at in {kind} must be a list of positions, like [[24, 14], [-24, 14]]")
+    for i in rules.get("openings", []):
+        need(i["side"] in SIDES, f"side must be one of {', '.join(SIDES)}")
+        need(are(i.get("size", [0, 0]), 2) and all(isinstance(x, (int, float)) for x in i.get("size", [])), "size in openings must be two numbers")
+    for i in rules.get("fits", []):
+        travel, turn = i.get("travel", {}), i.get("turn", {})
+        need(isinstance(travel, dict) and set(travel) <= set(SIDES), 'travel must be like {"-z": 0.3}, with directions ' + ", ".join(SIDES))
+        need(not turn or isinstance(turn, dict) and turn.get("axis") in ("x", "y", "z") and "total" in turn,
+             'turn needs axis and total, like {"axis": "z", "total": [0.3, 0.8]}')
+        numbers += [*travel.values(), turn.get("total")]
+    need(rules.get("print", {}).get("up", "+z") in SIDES, f"up must be one of {', '.join(SIDES)}")
+    for n in numbers:
+        if n is not None:
+            _spec(n, 0)
 
 
 def _spec(want, tol):
@@ -210,7 +246,7 @@ def _fit(s, i, shape, load):
         s.add(False, what, f"no built model '{i['with']}'")
         return
     travel, turn = i.get("travel") or {}, i.get("turn") or {}
-    r = fit(other, *_placed(shape, i), directions=tuple(travel), turn=turn.get("axis"))
+    r = fit(other, _placed(shape, i), directions=tuple(travel), turn=turn.get("axis"))
     want = i.get("overlap", 0)
     s.add(_spec(want, 1e-4)[0] <= r["interference_mm3"] <= _spec(want, 1e-4)[1], f"{what}, overlap",
           f"{r['interference_mm3']} mm3" + (f" in {r['overlap_box']}" if r.get("overlap_box") else ""), f"{_spec(want, 0)[2]}")
@@ -231,4 +267,4 @@ def _placed(shape, i):
         shape = Pos(*about) * Rot(*i["rotate"]) * Pos(*(-c for c in about)) * shape
     if any(move):
         shape = Pos(*move) * shape
-    return (shape,)
+    return shape

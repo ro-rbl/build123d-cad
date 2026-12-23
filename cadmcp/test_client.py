@@ -117,6 +117,16 @@ def txt(res):
     return "\n".join(getattr(c, "text", f"<{c.type}>") for c in res.content)
 
 
+def hues(png, *columns):
+    """Hues, to 5 degrees, of what is colored in some columns of a picture, from the top down."""
+    from colorsys import rgb_to_hsv
+    from PIL import Image as PImage
+    with PImage.open(png) as im:
+        strips = [im.convert("RGB").crop((a, 0, b, im.height)) for a, b in columns]
+    rows = [(y, c) for s in strips for y in range(s.height) for _, c in s.crop((0, y, s.width, y + 1)).getcolors(s.width)]
+    return list(dict.fromkeys(round(72 * rgb_to_hsv(*c)[0]) * 5 for _, c in sorted(rows) if max(c) - min(c) > 60))
+
+
 async def need(c, *names):
     """Build the shared parts a group relies on."""
     for n in names:
@@ -197,6 +207,11 @@ result = p.part"""}))
     log = [json.loads(x) for x in (tdir / "typo" / "history.jsonl").read_text().splitlines()]
     check([x["ok"] for x in log] == [False] and log[0]["seconds"] > 0 and "NameError" in log[0]["error"],
           "every build is logged with its result and time", str(log))
+    res = await c.call_tool("inspect", {"name": "typo"})
+    check("Cylindr" in txt(res), "inspect: a model that never built shows its last error", txt(res))
+    schemas = [t.name for t in (await c.list_tools()).tools if t.output_schema]
+    check(res.structured_content is None and not schemas, "replies are plain text, not one JSON string full of \\n",
+          f"{schemas} {res.structured_content}")
 
 
 async def group_perceive(c, tdir):
@@ -258,6 +273,13 @@ async def group_report(c, tdir):
     r = txt(await c.call_tool("build", {"name": "tube", "code": "result = Cylinder(10, 5) - Cylinder(9.5, 5)"}))
     r = txt(await c.call_tool("inspect", {"name": "tube"}))
     check("older version" not in r and "thinnest wall: 0.5 mm" in r, "inspect: no warning after a rebuild", r)
+    check("failed" not in r, "inspect: nothing about failures when the newest build worked", r)
+    await c.call_tool("build", {"name": "tube", "code": "result = Cylindr(10, 5)"})
+    r = txt(await c.call_tool("inspect", {"name": "tube"}))
+    check("thinnest wall: 0.5 mm" in r and "newest build" in r and "Cylindr" in r, "inspect: says that a newer build failed, and why", r)
+    f.write_text(f.read_text())  # a server from before v0.6 builds without writing the log
+    r = txt(await c.call_tool("inspect", {"name": "tube"}))
+    check("newest build" not in r, "inspect: a report newer than the failure is the newest build", r)
 
 
 async def group_check(c, tdir):
@@ -270,8 +292,8 @@ async def group_check(c, tdir):
 
     r = await run("plate")
     check("no saved requirements" in r, "check: without rules there must be saved ones", r)
-    r = await run("plate", {"colour": "red"})
-    check("unknown rule colour" in r and "holes" in r and not (tdir / "plate" / "rules.json").exists(),
+    r = await run("plate", {"color": "red"})
+    check("unknown rule color" in r and "holes" in r and not (tdir / "plate" / "rules.json").exists(),
           "check: an unknown rule lists the known ones and saves nothing", r)
     r = await run("plate", {"size": [60, 40, 15], "wall": 4.3, "holes": [{"d": 3.4, "count": 4, "through": True}]})
     check(r.startswith("all 6 requirements met") and "FAIL" not in r, "check: a part that meets everything", r)
@@ -368,6 +390,10 @@ async def group_fit_turned(c, tdir):
 
 async def group_variants(c, tdir):
     """Changing constants without sending the source again."""
+    r = txt(await c.call_tool("build", {"name": "nofile", "path": str(tdir / "nothing.py")}))
+    check("No such file" in r and "nothing.py" in r, "build: a wrong path is named", r)
+    r = txt(await c.call_tool("build", {"name": "quits", "code": "result = Box(1, 1, 1)\nexit()"}))
+    check("line 2" in r and "SystemExit" in r, "build: a model that calls exit() is told so, with the line", r)
     one = TRAY + "result = tray\n"
     await c.call_tool("build", {"name": "tray", "code": one})
     r = txt(await c.call_tool("build", {"name": "tray_thin", "base": "tray", "params": {"WALL": 1.2, "W": 25}}))
@@ -403,7 +429,7 @@ async def group_assembly(c, tdir):
     r = txt(await c.call_tool("check", {"name": "box/lid", "rules": {"size": [35.4, None, None], "wall": 3}}))
     check(r.startswith("all 2 requirements met"), "assembly: requirements for one part", r)
     r = txt(await c.call_tool("check", {"name": "box/lid", "rules": {"fits": [{"with": "tray", "gap": 0.3}, {"with": "box/tray", "gap": 0.3}]}}))
-    check(r.startswith("all 4 requirements met"), "assembly: a part can name its neighbour with or without the model", r)
+    check(r.startswith("all 4 requirements met"), "assembly: a part can name its neighbor with or without the model", r)
     await c.call_tool("check", {"name": "box/lid", "rules": {"size": [35.4, None, None], "wall": 3}})
     r = txt(await c.call_tool("build", {"name": "box", "params": {"CLR": 0.5}}))
     check("box/lid" in r and "requirements: 1 of 2 met" in r and "tray + lid: no overlap, 0.5 mm apart" in r,
@@ -414,20 +440,29 @@ async def group_assembly(c, tdir):
     check("kept" in r and "box/lid" in txt(await c.call_tool("inspect", {"name": "box/lid"})), "assembly: a failed rebuild keeps every part", r)
     r = txt(await c.call_tool("printability", {"name": "box"}))
     check("box/tray" in r and "box/lid" in r, "assembly: print checks are per part", r)
-    res = await c.call_tool("animate", {"name": "box", "mode": "explode", "parts": [{"name": "lid", "move": [0, 0, 20]}], "frames": 8, "size_px": 300})
-    check("'lid'" in txt(res) and "'tray'" in txt(res), "assembly: explode its parts by name", txt(res))
-    res = await c.call_tool("render_views", {"name": "box", "size_px": 200})
-    check("image" in [x.type for x in res.content], "assembly: renders as a whole", txt(res))
-    await c.call_tool("build", {"name": "nest", "code":
-        "result = {'post': Cylinder(3, 20), 'ring': Cylinder(8, 4) - Cylinder(3.5, 4), 'inside': Pos(0, 0, 0) * Cylinder(1, 1)}"})
-    r = txt(await c.call_tool("render_labeled", {"name": "nest"}))
-    check("'post'" in r and "'ring'" in r and "'inside'" not in r, "assembly: names the parts that can be seen, at a visible spot", r)
     r = txt(await c.call_tool("build", {"name": "user", "code": "result = load_model('box/tray')"}))
     check("OK 'user'" in r and "bbox 40.0 x 30.0 x 12.0" in r, "assembly: load_model takes a part", r)
     r = txt(await c.call_tool("build", {"name": "box/lid", "code": "result = Box(1, 1, 1)"}))
     check("part of" in r, "assembly: a part is changed by rebuilding its model", r)
     r = txt(await c.call_tool("build", {"name": "box", "code": "result = Box(5, 5, 5)"}))
     check("No built model" in txt(await c.call_tool("describe", {"name": "box/lid"})), "assembly: old parts are gone after a one-part rebuild", r)
+
+
+async def group_assembly_seen(c, tdir):
+    """Pictures of a model with several parts."""
+    await c.call_tool("build", {"name": "box", "code": TRAY + "result = {'tray': tray, 'lid': lid}\n"})
+    res = await c.call_tool("animate", {"name": "box", "mode": "explode", "parts": [{"name": "lid", "move": [0, 0, 20]}], "frames": 8, "size_px": 300})
+    check("'lid'" in txt(res) and "'tray'" in txt(res), "assembly: explode its parts by name", txt(res))
+    seen = hues(tdir / "box" / "anim_explode_keyframes.png", (0, 51), (201, 252))  # beside the part there are only labels
+    check(seen == [20, 215], "assembly: labels have the color of their part, the orange lid above the blue tray", str(seen))
+    res = await c.call_tool("render_views", {"name": "box", "size_px": 200})
+    check("image" in [x.type for x in res.content], "assembly: renders as a whole", txt(res))
+    await c.call_tool("build", {"name": "nest", "code":
+        "result = {'post': Cylinder(3, 20), 'ring': Cylinder(8, 4) - Cylinder(3.5, 4), 'inside': Pos(0, 0, 0) * Cylinder(1, 1)}"})
+    r = txt(await c.call_tool("render_labeled", {"name": "nest"}))
+    check("'post'" in r and "'ring'" in r and "'inside'" not in r, "assembly: names the parts that can be seen, at a visible spot", r)
+    seen = hues(tdir / "nest" / "labeled_iso.png", (0, 324), (1224, 1548))
+    check(seen == [215, 20], "assembly: also in a still, the blue post above the orange ring", str(seen))
 
 
 THREAD_PAIR = """
@@ -471,6 +506,12 @@ async def group_import(c, tdir):
                                                 "rotate": [0, 0, 90], "move": [100, 0, 0]}))
     check("bbox 40.0 x 60.0 x 15.0" in r and "min [80.0, -30.0, -2.5]" in r,
           "import rotate 90 about Z then move +100 x", r)
+    # two angles: like Rot(90, 0, 90) in a model, so Z first in the part's own frame: (10, 2, 3) -> (-2, 10, 3) -> (-2, -3, 10)
+    await c.call_tool("build", {"name": "peg", "code": "result = Pos(10, 2, 3) * Box(4, 1, 1)"})
+    r = txt(await c.call_tool("import_model", {"name": "imp_turned", "path": str(tdir / "peg" / "model.step"), "rotate": [90, 0, 90]}))
+    check("center of mass [-2.0, -3.0, 10.0]" in r, "import: several angles work like Rot(x, y, z) in a model", r)
+    f = json.loads(txt(await c.call_tool("fit", {"a": "imp_turned", "b": "peg", "rotate_b": [90, 0, 90], "directions": []})))
+    check(abs(f["interference_mm3"] - 4) < 1e-6, "import: fit turns a part the same way", str(f))
     r = txt(await c.call_tool("import_model", {"name": "imp_url", "path": "https://example.com/x.step"}))
     check("not a URL" in r, "URL is refused", r)
     fake = tdir / "fake.step"
@@ -604,6 +645,7 @@ def run_all(jobs):
             if p.returncode and not any(f.startswith(g + ":") for f in failures):
                 failures.append(f"{g}: crashed")
                 print("\n".join((p.stdout + p.stderr).splitlines()[-15:]))
+            sys.stdout.flush()  # seen at once, also when it goes to a file
     print(f"\n{n} checks passed")
 
 

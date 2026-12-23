@@ -5,7 +5,7 @@ dimensions, never copied from the code's output.
 """
 import math
 
-from build123d import Align, Axis, Box, Cylinder, Polyline, Pos, Rot, extrude, make_face
+from build123d import Align, Box, Cylinder, Pos, Rot, extrude
 
 LOW = (Align.MIN, Align.MIN, Align.MIN)
 
@@ -163,7 +163,7 @@ def openings(check):
 
 
 def walls(check):
-    from build123d import Circle, Plane, Polygon, Rectangle, Sketch, Spline, Vector, trace
+    from build123d import Plane, Polygon, Spline, trace
     from walls import wall_thickness as find
 
     def thinnest(label, shape, want, tol=0.002):
@@ -176,7 +176,7 @@ def walls(check):
     rib = extrude(trace(Spline((0, 0), (8, 5), (16, -3), (25, 4)), line_width=0.6), 6)
     thinnest("S-shaped rib drawn 0.6 wide", rib, 0.6, 0.01)
     block = Box(20, 20, 10) - Pos(7.2, 0, 0) * Cylinder(2, 10)
-    thinnest("hole of radius 2 centred 2.8 from the side", block, 0.8)
+    thinnest("hole of radius 2 centered 2.8 from the side", block, 0.8)
     pin = Cylinder(2, 10) - (Cylinder(3, 1) - Cylinder(1.4, 1))
     thinnest("4.0 pin with a groove down to 2.8", pin, 2.8)
 
@@ -199,7 +199,7 @@ def walls(check):
         check(r["sharp_edges"] == [], f"walls: {part} has no sharp edges", str(r["sharp_edges"]))
     # the real defect the first version found: cutouts starting at the board edge clip the R3.3 inner corner
     r = find(_build("pi4_base.py", CUT_INSIDE=0.0))
-    corner = 3 - math.sqrt(3.3 ** 2 - 3 ** 2)  # where the R3.3 corner (centre 82, 3) crosses x = 85
+    corner = 3 - math.sqrt(3.3 ** 2 - 3 ** 2)  # where the R3.3 corner (center 82, 3) crosses x = 85
     hits = [e for e in r["sharp_edges"] if abs(e["at"][0] - 85) < 0.01 and abs(e["at"][1] - corner) < 0.01]
     want = math.degrees(math.acos(3 / 3.3))
     check(len(hits) >= 1 and abs(hits[0]["angle"] - want) < 0.5,
@@ -329,18 +329,24 @@ def requirements(check):
     unsure = p | {"wall_min": p["wall_min"] | {"partial": True, "probed": 5, "of": 90}}
     met, of, text = run({"wall": 1}, unsure)
     check(met == 0 and "only 5 of 90 faces" in text, "rules: a wall that was not fully checked does not pass", text)
-    for label, wrong in {"unknown rule": {"colour": 1}, "unknown key": {"holes": [{"dia": 3}]}, "needs 'd'": {"holes": [{"count": 3}]},
-                         "no clearance diameter": {"screws": [{"size": "M3.7"}]}, "must be an object": {}}.items():
+    for label, wrong in {"unknown rule": {"color": 1}, "unknown key": {"holes": [{"dia": 3}]}, "needs 'd'": {"holes": [{"count": 3}]},
+                         "no clearance diameter": {"screws": [{"size": "M3.7"}]}, "must be an object": {},
+                         "three values": {"size": 90}, "a list of positions": {"holes": [{"d": 3, "at": [24, 14]}]},
+                         "two numbers": {"openings": [{"side": "+x", "size": 15}]}, "side must be": {"openings": [{"side": "right"}]},
+                         "up must be": {"print": {"up": "down"}}, "print must be": {"print": True}, "report must be": {"report": ["mass"]}, "travel": {"fits": [{"with": "a", "travel": {"down": 1}}]},
+                         "axis and total": {"fits": [{"with": "a", "turn": {"axis": "z"}}]}, "not a number": {"wall": "thick"}}.items():
         try:
             rules.validate(wrong)
             got = "accepted"
         except ValueError as e:
             got = str(e)
+        except Exception as e:  # noqa: BLE001 - any other error would reach the agent as a crash
+            got = f"crashed: {type(e).__name__}: {e}"
         check(label in got, f"rules: refused with a reason ({label})", got)
 
 
 def printing(check):
-    from build123d import Plane, Polygon, Sphere, chamfer
+    from build123d import Plane, Polygon, Sphere
     from printing import printability as look
 
     def one(label, shape, kind, up="+z", tol=0.02, **want):
@@ -441,7 +447,11 @@ def drawings(check):
           "drawing: hole and boss positions from the left and lower edge", str(at.get("top")))
     check(all(k in notes for k in ("6", "54", "34", "60", "40")) and "plate &lt;1&gt;" in svg, "drawing: positions and title are on the sheet",
           str(sorted(notes)))
-    check(any("top" == d["view"] and d.get("note") == "4X Ø3.4 THRU" for d in r["dimensions"]), "drawing: hole note", str(r["dimensions"]))
+    check(any("top" == d["view"] and d.get("callout") == "4X Ø3.4 THRU" for d in r["dimensions"]), "drawing: hole note", str(r["dimensions"]))
+    # sessions that are already open keep their older server, but call this worker: it reads these keys
+    known = ({"view", "axes", "overall"}, {"view", "callout", "at"}, {"view", "opening", "bounds"})
+    check(all(any(k <= set(d) for k in known) for d in r["dimensions"]), "drawing: a server from before v0.6 can print every row",
+          str([d for d in r["dimensions"] if not any(k <= set(d) for k in known)]))
 
     pdf = (out / "drawing.pdf").read_bytes()
     box = [float(x) for x in re.search(rb"/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]", pdf).groups()]
@@ -467,7 +477,8 @@ def drawings(check):
           str(sec))
     mids = [((a[0] + b[0]) / 2, 15, (a[1] + b[1]) / 2) for a, b in sec["hatch"]]
     check(len(mids) > 20 and all(cup.is_inside(m) for m in mids), "drawing: every hatch line lies in material", str(len(mids)))
-    for wrong, word in (({"views": ["side"]}, "views"), ({"sections": [{"axis": "q", "at": 1}]}, "axis"), ({"sections": [{"axis": "x", "at": 99}]}, "misses")):
+    for wrong, word in (({"views": ["side"]}, "views"), ({"sections": [{"axis": "q", "at": 1}]}, "axis"), ({"sections": [{"axis": "x", "at": 99}]}, "misses"),
+                        ({"sections": [{"axis": "x", "at": 1}] * 9}, "at most 8")):
         try:
             make(cup, **wrong)
             got = "accepted"

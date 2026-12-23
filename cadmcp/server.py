@@ -55,6 +55,11 @@ mcp = MCPServer(
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+def tool():
+    """Plain text replies. A structured reply reaches the agent as one JSON string, every line break written \\n."""
+    return mcp.tool(structured_output=False)
+
+
 def _model_dir(name: str) -> Path:
     """Folder of a model, or of one part of it: "box/lid"."""
     if _name_error(name):
@@ -245,7 +250,7 @@ def _built(name: str, one_part: bool = False) -> str | None:
     return None
 
 
-@mcp.tool()
+@tool()
 def describe(name: str) -> str:
     """Read the model as structured numbers instead of pictures: envelope, every opening through
     each side (holes, notches, open faces, with exact world bounds), wall thickness (min, where,
@@ -255,7 +260,7 @@ def describe(name: str) -> str:
     return _perceive("describe", {"dir": str(_model_dir(name))})
 
 
-@mcp.tool()
+@tool()
 def section(name: str, axis: str, at: float) -> str:
     """Exact planar cut normal to world axis ('x'|'y'|'z') at coordinate `at`: each material
     region with its bounds, area and holes. Use it to check a wall, a pocket or a cross-profile."""
@@ -266,7 +271,7 @@ def section(name: str, axis: str, at: float) -> str:
     return _perceive("section", {"dir": str(_model_dir(name)), "axis": axis.lower(), "at": at})
 
 
-@mcp.tool()
+@tool()
 def ray(name: str, origin: list[float], direction: list[float]) -> str:
     """Cast a ray: returns every stretch of material along it as [enter, exit, length] distances
     from origin. Use it for 'how thick is this here', 'what does a 25 mm screw pass through'."""
@@ -275,7 +280,7 @@ def ray(name: str, origin: list[float], direction: list[float]) -> str:
     return _perceive("ray", {"dir": str(_model_dir(name)), "origin": origin, "direction": direction})
 
 
-@mcp.tool()
+@tool()
 def check(name: str, rules: dict | None = None) -> str:
     """Check a built model against its requirements, and keep them: every later build of this model measures
     them again and reports what fails. State them once, right after the first build. Call without `rules` to run
@@ -289,7 +294,7 @@ def check(name: str, rules: dict | None = None) -> str:
                counterbore, countersink (their diameters); "at" = position across the hole's axis
       "shafts": [{"d": 6, "count": 4, "height": 4, "at": [...]}]
       "screws": [{"size": "M3", "count": 4, "use": "clearance"}]   or "tapped" (metal), "plastic" (self-cutting)
-      "openings": [{"side": "+x", "size": [15, 3], "count": 2, "at": [[9, 6.5], ...]}]   "at" = centres
+      "openings": [{"side": "+x", "size": [15, 3], "count": 2, "at": [[9, 6.5], ...]}]   "at" = centers
       "report": {"backlash_mm": 0.12}   numbers the model publishes in its own `report`
       "print": {"up": "-z"}             prints that way up without supports; also max_overhang, max_bridge, nozzle
       "fits": [{"with": "base", "gap": 0.3, "travel": {"-z": 0.3}}]   this part against another model, or another
@@ -307,7 +312,7 @@ def check(name: str, rules: dict | None = None) -> str:
     return "\n".join([head.format(**r), *sorted(r["lines"], key=lambda x: x[:4] == "PASS")])
 
 
-@mcp.tool()
+@tool()
 def printability(name: str, up: str = "+z", max_overhang: float = 45.0, max_bridge: float = 10.0,
                  nozzle: float = 0.4) -> str:
     """Will it 3D-print (FDM) without supports, standing with `up` ('+z', '-z', '+x', ...) pointing up?
@@ -341,13 +346,14 @@ def printability(name: str, up: str = "+z", max_overhang: float = 45.0, max_brid
     return "\n".join(out)
 
 
-@mcp.tool()
+@tool()
 def fit(a: str, b: str, move_b: list[float] | None = None, rotate_b: list[float] | None = None,
         about: list[float] | None = None, directions: list[str] | None = None, limit: float = 10.0,
         turn: str | None = None) -> str:
     """Fit check of part b against part a, both where they were built. First b can be turned by
-    rotate_b=[rx, ry, rz] degrees (X, then Y, then Z) about the point `about` (default the origin), then
-    moved by move_b. a and b may be the same model, e.g. two equal gears.
+    rotate_b=[rx, ry, rz] degrees about the point `about` (default the origin), then moved by move_b. Several
+    angles work like Rot(rx, ry, rz) in a model: each next turn is about the part's own, already turned axis.
+    a and b may be the same model, e.g. two equal gears.
 
     Returns the volume they share (and the box it is in, if they collide), the smallest gap with the two
     closest points, and how far b can travel along each direction ('+x','-x','+y','-y','+z','-z';
@@ -370,7 +376,7 @@ def fit(a: str, b: str, move_b: list[float] | None = None, rotate_b: list[float]
                              "about": about, "directions": dirs, "limit": limit, "turn": turn}, timeout=300)
 
 
-@mcp.tool()
+@tool()
 def build(name: str, code: str | None = None, path: str | None = None, base: str | None = None,
           params: dict | None = None, timeout_s: int = 90) -> str:
     """Build a build123d model and return a numeric report (bbox, volume, validity, holes/bosses/
@@ -401,8 +407,13 @@ def build(name: str, code: str | None = None, path: str | None = None, base: str
         if not f.exists():
             return f"No model '{base}' to start from."
         src = f.read_text()
+    elif code is not None:
+        src = code
     else:
-        src = code if code is not None else Path(path).expanduser().read_text()
+        f = Path(path).expanduser()
+        if not f.is_file():
+            return f"No such file: {f}"
+        src = f.read_text()
     head = ""
     if params:
         try:
@@ -452,7 +463,7 @@ def _build_src(name: str, src: str, timeout_s: int) -> tuple[bool, str]:
     return bool(r.get("ok")), text
 
 
-@mcp.tool()
+@tool()
 def import_model(name: str, path: str, scale: float = 1.0, rotate: list[float] | None = None,
                  move: list[float] | None = None, timeout_s: int = 180) -> str:
     """Import an outside CAD file (.step/.stp, .brep, or .stl) from a local path as a model.
@@ -460,15 +471,15 @@ def import_model(name: str, path: str, scale: float = 1.0, rotate: list[float] |
     The file is checked (type, size, header), copied into the model's own folder and parsed only:
     nothing in it is executed. STEP/BREP keep exact geometry; STL triangles are sewn into a
     solid (or a shell if the mesh is open). Units are taken as mm: pass scale=25.4 for an inch
-    file. rotate=[rx, ry, rz] degrees (X, then Y, then Z), then move=[x, y, z] place it, e.g. to
-    sit a board on your standoffs. Returns the normal build report; then use describe/fit/render.
+    file. rotate=[rx, ry, rz] degrees (as Rot(rx, ry, rz) in a model), then move=[x, y, z] place it, e.g.
+    to sit a board on your standoffs. Returns the normal build report; then use describe/fit/render.
     Other models can use it with `load_model("<name>")`. Download files yourself: this tool
     takes local paths only, never URLs."""
     if err := _name_error(name, whole=True):
         return err
     if re.match(r"^[a-z][a-z0-9+.-]*://", path.strip(), re.I):
         return ("import_model takes a local file path, not a URL. Download the file yourself "
-                "(check the source and licence), then pass its path.")
+                "(check the source and license), then pass its path.")
     src = Path(path).expanduser()
     if not src.is_file():
         return f"No such file: {src}"
@@ -498,7 +509,7 @@ def import_model(name: str, path: str, scale: float = 1.0, rotate: list[float] |
     mov = [float(x) for x in (move or [0, 0, 0])]
     code = (f"# Imported by import_model: {src.name} ({kind}, {size} bytes, sha256 {digest}...)\n"
             f"# Edit SCALE/ROTATE/MOVE and rebuild to re-place it.\n"
-            f"SCALE = {float(scale)!r}\nROTATE = {rot!r}   # degrees about X, then Y, then Z\n"
+            f"SCALE = {float(scale)!r}\nROTATE = {rot!r}   # degrees, as in Rot(x, y, z)\n"
             f"MOVE = {mov!r}\n"
             f"result = load_import({stored!r}, SCALE, ROTATE, MOVE)\n")
     ok, text = _build_src(name, code, timeout_s)
@@ -511,14 +522,25 @@ def import_model(name: str, path: str, scale: float = 1.0, rotate: list[float] |
             else f"Could not import {src.name}:\n") + text
 
 
-@mcp.tool()
+def _newest_failure(name):
+    """What the newest build said if it failed, else ""."""
+    d = _model_dir(name.partition("/")[0])
+    log, good = d / "history.jsonl", d / "inspect.json"
+    if not log.exists() or good.exists() and good.stat().st_mtime > log.stat().st_mtime:
+        return ""  # servers from before v0.6 build without writing the log
+    last = json.loads(log.read_text().splitlines()[-1])
+    return "" if last["ok"] else f"The newest build ({last['at'].replace('T', ' ')}) failed: {last['error']}"
+
+
+@tool()
 def inspect(name: str) -> str:
     """Return the last successful build report for a model (no rebuild)."""
     if err := _name_error(name):
         return err
     f = _model_dir(name) / "inspect.json"
+    failed = _newest_failure(name)
     if not f.exists():
-        return f"No successful build for '{name}'. Call build first."
+        return f"No successful build for '{name}'. " + (failed or "Call build first.")
     r = json.loads(f.read_text())
     r["ok"] = True
     for p in r.get("parts") or []:
@@ -527,10 +549,12 @@ def inspect(name: str) -> str:
     if r.get("checks") != CHECKS:
         text += ("\nWARNING: this report was made by an older version. Its thinnest wall skipped curved faces and its "
                  "openings can include notches that do not exist. Rebuild the model, or use describe, for correct ones.")
+    if failed:
+        text += f"\nWARNING: this is the last good build. {failed}"
     return text
 
 
-@mcp.tool()
+@tool()
 def render_views(name: str, size_px: int = 450) -> list:
     """Render the model as a 2x2 sheet (Iso, Front, Top, Right), all at the same scale, with
     B-rep face edges drawn as dark lines. size_px is the size of each view (200-900)."""
@@ -546,7 +570,7 @@ def render_views(name: str, size_px: int = 450) -> list:
     return [Image(path=r["png"]), f"{r['png']}  ({r['triangles']} triangles)"]
 
 
-@mcp.tool()
+@tool()
 def render_labeled(name: str, view: str = "iso", labels: list[dict] | None = None,
                    auto: bool = True, size_px: int = 900) -> list:
     """One shaded view with callout labels (text box, leader line, dot on the point).
@@ -578,7 +602,7 @@ def render_labeled(name: str, view: str = "iso", labels: list[dict] | None = Non
     return [Image(path=r["png"]), "\n".join(lines)]
 
 
-@mcp.tool()
+@tool()
 def drawing(name: str, views: list[str] | None = None, sections: list[dict] | None = None,
             title: str | None = None, openings: bool = True, holes: bool = True) -> list:
     """2D engineering drawing of a built model, third-angle projection, true to size.
@@ -607,8 +631,8 @@ def drawing(name: str, views: list[str] | None = None, sections: list[dict] | No
             if len(at[a]) > 2 or len(at[b]) > 2:
                 lines.append(f"  {d['view']}: positions from the left edge {a} {', '.join(f'{v:g}' for v in at[a])}; "
                              f"from the lower edge {b} {', '.join(f'{v:g}' for v in at[b])}")
-        elif "note" in d:
-            lines.append(f"  {d['view']}: {d['note']} (first at {d['at']})")
+        elif "callout" in d:
+            lines.append(f"  {d['view']}: {d['callout']} (first at {d['at']})")
         else:
             lines.append(f"  {d['view']}: opening {d['opening']} at {d['bounds']}")
     for c in r["sections"]:
@@ -616,7 +640,7 @@ def drawing(name: str, views: list[str] | None = None, sections: list[dict] | No
     return [Image(path=r["files"]["png"]), "\n".join(lines)]
 
 
-@mcp.tool()
+@tool()
 def animate(name: str, mode: str = "turntable", parts: list[dict] | None = None, view: str = "iso",
             frames: int = 36, labels: list[dict] | None = None, auto: bool = True, axis: str = "y",
             size_px: int = 600, fps: int = 12) -> list:
@@ -627,7 +651,7 @@ def animate(name: str, mode: str = "turntable", parts: list[dict] | None = None,
       explode    `name` plus `parts` = [{"name": "pi4_lid", "move": [0, 0, 35]}, ...]: each part
                  slides along its move vector and back; give `name` a move by listing it in parts.
                  If `name` has several parts itself, name them here: [{"name": "lid", "move": [0, 0, 20]}].
-                 Each part gets its own colour; auto labels name the parts.
+                 Each part and its labels share a color; auto labels name the parts.
       section    a cut plane sweeps through `name` along `axis` (x|y|z) and back; cut face orange.
     labels: [{"text": "USB-C", "at": [x, y, z], "part": "pi4_base"}] in world mm at rest; a label
     moves with its part. Boxes stay fixed in the margins, leaders follow the points and turn dashed
@@ -684,7 +708,7 @@ def animate(name: str, mode: str = "turntable", parts: list[dict] | None = None,
     return [Image(path=f["keyframes"]), "\n".join(lines)]
 
 
-@mcp.tool()
+@tool()
 def list_models() -> str:
     """List models with their last build status."""
     rows = []
@@ -699,7 +723,7 @@ def list_models() -> str:
     return "\n".join(rows) or f"No models yet in {MODELS}"
 
 
-@mcp.tool()
+@tool()
 def get_source(name: str) -> str:
     """Return the current model.py source for a model."""
     if err := _name_error(name):

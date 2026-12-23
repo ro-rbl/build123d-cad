@@ -93,7 +93,7 @@ def _regions(m, up, max_overhang):
     inner = np.where(steep[sides[:, 0]], sides[:, 0], sides[:, 1])
     outer = np.where(steep[sides[:, 0]], sides[:, 1], sides[:, 0])
     a3, b3 = m.V[edges[:, 0]], m.V[edges[:, 1]]
-    # which way the neighbour goes from the edge: down means it holds the region there
+    # which way the neighbor goes from the edge: down means it holds the region there
     third = m.T[outer].sum(1) - edges.sum(1)
     along = (b3 - a3) / (np.linalg.norm(b3 - a3, axis=1, keepdims=True) + 1e-18)
     into = m.V[third] - a3

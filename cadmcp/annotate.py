@@ -1,4 +1,4 @@
-"""Labelled renders: one shaded view with callouts (text box, leader line, dot).
+"""Labeled renders: one shaded view with callouts (text box, leader line, dot).
 
 Labels sit in the side margins, so they never cover the part; the reply says where each one points and
 whether that point can be seen. What the automatic ones say is in callouts.py.
@@ -40,7 +40,7 @@ def camera(d, up):
 def alike(openings, hole_d=()):
     """Group openings of one side that are the same shape: same kind, same area. Copies turned around a
     rim have different bounding boxes, so those are named by their area. Round holes are left out: they
-    are labelled from the cylinder list."""
+    are labeled from the cylinder list."""
     groups = []
     for o in openings:
         w, h = o["size"]
@@ -126,11 +126,11 @@ def _same_axes(pa, pb, axis, tol=0.05):
     return len(fa) == len(fb) and all(np.allclose(x, y, atol=tol) for x, y in zip(fa, fb))
 
 
-# ------------------------------------------------------------------ labelled render
+# ------------------------------------------------------------------ labeled render
 def render_labeled(shape, out_png: Path, view="iso", labels=None, auto=True, report=None, px=900, scene=None):
-    """`scene` = [(name, shape)] for a model with several parts: one colour each, labelled with their names."""
+    """`scene` = [(name, shape)] for a model with several parts: one color each, and labels with their names in that color."""
     from PIL import Image, ImageDraw
-    from worker import rasterize, tessellate_scene  # same renderer as render_views
+    from worker import part_ink, rasterize, tessellate_scene  # same renderer as render_views
     if view not in VIEW_DIRS:
         raise ValueError(f"unknown view {view!r}; use one of {sorted(VIEW_DIRS)}")
     d, up = VIEW_DIRS[view]
@@ -160,7 +160,7 @@ def render_labeled(shape, out_png: Path, view="iso", labels=None, auto=True, rep
     found = auto_labels(report or {}) if auto else []
     if auto and len(scene) > 1:
         found, first = [], 0
-        for n, x in scene:  # point at the middle of what can be seen of each part
+        for n, (label, x) in enumerate(scene):  # point at the middle of what can be seen of each part
             last = first + len(x.faces())
             rows, cols = np.nonzero((ids >= first) & (ids < last))
             first = last
@@ -168,7 +168,7 @@ def render_labeled(shape, out_png: Path, view="iso", labels=None, auto=True, rep
                 k = np.hypot(rows - rows.mean(), cols - cols.mean()).argmin()
                 i, j = rows[k], cols[k]
                 p = center + (j + 0.5 - px / 2) / scale * r - (i + 0.5 - px / 2) / scale * u + zbuf[i, j] * f
-                found.append({"text": n, "points": [p.tolist()], "kind": "part"})
+                found.append({"text": label, "points": [p.tolist()], "kind": "part", "ink": part_ink(n)})
     for lab in found:
         if lab["kind"] == "opening":  # the user's own name for this opening wins
             lab["points"] = [p for p in lab["points"] if not near_user(np.array(p, float))]
@@ -185,12 +185,12 @@ def render_labeled(shape, out_png: Path, view="iso", labels=None, auto=True, rep
             if visible(sx, sy, dep):
                 pts.append((sx, sy, p))
         if pts:
-            items.append({"text": label_text(lab), "pts": pts[:6], "hidden": False, "auto": True})
+            items.append({"text": label_text(lab), "pts": pts[:6], "hidden": False, "auto": True, "color": lab.get("ink")})
     for lab in labels or []:
         p = np.array(lab["at"], float)
         sx, sy, dep = proj(p)
         items.append({"text": str(lab["text"]), "pts": [(sx, sy, p)], "hidden": not visible(sx, sy, dep),
-                      "auto": False})
+                      "auto": False, "color": (60, 60, 60) if len(scene) > 1 else None})  # no part's color
 
     # layout: boxes in left/right margins, sorted by anchor height, pushed apart
     margin, fs, pad = int(px * 0.36), max(13, px // 50), 6
@@ -204,7 +204,7 @@ def render_labeled(shape, out_png: Path, view="iso", labels=None, auto=True, rep
     for i, it in enumerate(items):
         ax = sum(p[0] for p in it["pts"]) / len(it["pts"])
         ay = sum(p[1] for p in it["pts"]) / len(it["pts"])
-        it["color"] = COLORS[i % len(COLORS)]
+        it["color"] = it["color"] or COLORS[i % len(COLORS)]
         it["ay"] = ay
         sides["L" if ax < px / 2 else "R"].append(it)
     for side, its in sides.items():

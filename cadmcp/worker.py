@@ -10,7 +10,6 @@ import contextlib
 import io
 import itertools
 import json
-import math
 import os
 import re
 import sys
@@ -41,6 +40,7 @@ HINTS = [
     (r"Null TopoDS_Shape|null shape|is_null",
      ("An operation produced an empty shape: often a subtraction removed everything, or a sketch "
       "was not closed.")),
+    (r"SystemExit", "The model called exit() or quit(). Leave that out: the source must run to its end."),
 ]
 
 
@@ -144,7 +144,7 @@ def cmd_build(model_dir: Path):
             if part is None or not (part.faces() or part.edges()):
                 raise ValueError(f"{f'part {label!r}' if label else 'the final shape'} is empty: "
                                  "a subtraction or intersection left nothing")
-    except Exception as e:  # noqa: BLE001 - any model error becomes a structured report for the agent
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - any model error becomes a structured report for the agent
         tb = traceback.extract_tb(e.__traceback__)
         user_lines = [f for f in tb if f.filename == "model.py"]
         line = user_lines[-1].lineno if user_lines else None
@@ -229,8 +229,15 @@ PART_COLORS = [(0.50, 0.68, 0.92), (1.00, 0.45, 0.16), (0.45, 0.78, 0.50), (0.80
                (0.95, 0.80, 0.30), (0.60, 0.60, 0.65)]
 
 
+def part_ink(k):
+    """The color of part k for its label: the same hue, strong enough for a line on white."""
+    c = np.array(PART_COLORS[k % len(PART_COLORS)])
+    c = c - 0.6 * c.min()
+    return tuple(int(v) for v in np.round(150 * c / c.max()))
+
+
 def tessellate_scene(shapes, tol):
-    """Several shapes as one mesh, with a colour per face."""
+    """Several shapes as one mesh, with a color per face."""
     Vs, Ts, Fs, colors, v, f = [], [], [], [], 0, 0
     for k, x in enumerate(shapes):
         V, T, fid = tessellate_by_face(x, tol)
@@ -296,7 +303,7 @@ def rasterize(V, T, fid, d, up, scale, center, px, return_z=False, face_colors=N
     obj = ids >= 0
     if face_colors is None:
         img[obj] = shade[obj, None] * np.array([0.50, 0.68, 0.92])
-    else:  # one RGB (0..1) per face id: lets several parts or a cut face have their own colour
+    else:  # one RGB (0..1) per face id: lets several parts or a cut face have their own color
         img[obj] = shade[obj, None] * np.asarray(face_colors, float)[ids[obj]]
     img[edge] = (0.08, 0.10, 0.15)
     img = (img * 255).astype(np.uint8)
@@ -449,7 +456,7 @@ def cmd_perceive(mode, args):
         from build123d import Pos, Rot
         sa, sb = _load(Path(a["a"])), _load(Path(a["b"]))
         about, move = a.get("about") or [0, 0, 0], a.get("move_b") or [0, 0, 0]
-        if a.get("rotate_b"):  # about the given point, X then Y then Z, before the move
+        if a.get("rotate_b"):  # about the given point, before the move
             sb = Pos(*about) * Rot(*a["rotate_b"]) * Pos(*(-c for c in about)) * sb
         if any(move):
             sb = Pos(*move) * sb

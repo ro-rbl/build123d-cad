@@ -4,7 +4,7 @@ Every face is sampled on a mesh and a ray goes straight into the material from e
 leaves through is the other side of the wall. The mesh only finds the walls: each reported value is the
 exact distance between the two faces.
 
-Near an ordinary corner a ray also leaves after a short way, through the neighbouring face. That is not
+Near an ordinary corner a ray also leaves after a short way, through the neighboring face. That is not
 a wall. Edges where the material really runs out to a point are listed separately, from their angle.
 """
 import math
@@ -24,7 +24,7 @@ def _cast(O, D, tri, group=32):
     mid = tri.mean(1)
     cell = ((mid - mid.min(0)) / (np.ptp(mid, axis=0) + 1e-9) * 63).astype(np.int64)
     key = np.zeros(len(tri), np.int64)
-    for bit in range(6):  # neighbours in space become neighbours in the list, so a group's box is small
+    for bit in range(6):  # neighbors in space become neighbors in the list, so a group's box is small
         for k in range(3):
             key |= ((cell[:, k] >> bit) & 1) << (3 * bit + k)
     order = np.argsort(key, kind="stable")
@@ -58,7 +58,7 @@ def _cast(O, D, tri, group=32):
 
 
 def _samples(tri, fid, limit):
-    """Points on the triangles: every centre, and a grid on large ones. At least one per face."""
+    """Points on the triangles: every center, and a grid on large ones. At least one per face."""
     size = np.linalg.norm(np.stack([tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 1], tri[:, 0] - tri[:, 2]]), axis=2).max(0)
     diag = np.linalg.norm(tri.reshape(-1, 3).max(0) - tri.reshape(-1, 3).min(0))
     n = np.clip(np.ceil(size / max(diag / 60, 0.5)), 1, 8).astype(int)

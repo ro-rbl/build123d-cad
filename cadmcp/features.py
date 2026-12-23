@@ -105,7 +105,7 @@ def cylinders(shape):
         c = h.at(h.ends[end] + out * max(0.02, 0.01 * r))
         return sum(filled(c + r * (math.cos(t) * u + math.sin(t) * w)) for t in np.arange(8) * math.pi / 4) >= 4
 
-    out, absorbed = [], set()
+    absorbed = set()
     for h in holes:
         h.closed = [floor(h, 0), floor(h, 1)]
         h.extra = {}

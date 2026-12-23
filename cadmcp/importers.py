@@ -109,7 +109,7 @@ def load_file(path: Path):
 
 
 def place(shape, scale=1.0, rotate=(0, 0, 0), move=(0, 0, 0)):
-    """Scale about the origin, rotate (degrees about X then Y then Z), then translate."""
+    """Scale about the origin, rotate (degrees, as in Rot(x, y, z)), then translate."""
     from build123d import Pos, Rot
     if scale != 1.0:
         shape = shape.scale(scale)
